@@ -535,7 +535,7 @@
         }
 
         async function control(act) {
-            const name = localStorage.getItem('bot_name'), uid = localStorage.getItem('bot_uid'), pw = localStorage.getItem('bot_pw');
+            const name = localStorage.getItem('bot_name');
             if(!name) return msg("SETUP NAME FIRST!");
             try {
                 const res = await fetch('/api/control', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({action: act, name, uid, password: pw}) });
@@ -673,8 +673,6 @@ socket.on('new_log', (m) => {
         async function guildApi(type) {
             const gid = document.getElementById('guild-id').value.trim();
             const reg = document.getElementById('region').value;
-            const uid = localStorage.getItem('bot_uid') || '';
-            const pw = localStorage.getItem('bot_pw') || '';
             const resBox = document.getElementById('clan-result');
 
             if (!gid) return msg("ENTER GUILD ID");
@@ -683,7 +681,7 @@ socket.on('new_log', (m) => {
             resBox.innerHTML = '<div class="p-4 text-center animate-pulse text-purple-400 font-bold">PROCESSING GUILD REQUEST...</div>';
 
             try {
-                const params = new URLSearchParams({type, guild_id: gid, region: reg, uid, password: pw});
+                const params = new URLSearchParams({type, guild_id: gid, region: reg});
                 const response = await fetch('/api/proxy_guild?' + params.toString());
                 const data = await response.json();
 
@@ -887,8 +885,6 @@ socket.on('broadcast_msg', (d) => {
 });
         
 async function addFriend() {
-            const u = localStorage.getItem('bot_uid');
-            const p = localStorage.getItem('bot_pw');
             const f_uid = document.getElementById('target-uid').value;
             const resBox = document.getElementById('nickname-list'); // Or a dedicated result box
 
@@ -933,7 +929,7 @@ async function addFriend() {
             const p = localStorage.getItem('bot_pw');
             const box = document.getElementById('nickname-list');
             
-            if(false) return msg("SETUP ACCOUNT PROTOCOL FIRST!");
+            
             
             box.innerHTML = "<div class='col-span-2 text-center text-purple-500 animate-pulse font-bold p-4'>📡 DECRYPTING FRIEND DATABASE...</div>";
             
