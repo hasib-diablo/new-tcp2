@@ -1,0 +1,11 @@
+bot.txt
+.env
+.env.*
+!.env.example
+data/
+users/
+*.db
+*.sqlite3
+__pycache__/
+*.py[cod]
+*.log
