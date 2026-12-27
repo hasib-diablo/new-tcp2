@@ -520,17 +520,17 @@
         }
 
         async function saveAcc() {
-            const name = document.getElementById('name').value.trim();
+            const name = document.getElementById('name').value.trim() || 'DIABLO BOT';
             const uid = document.getElementById('uid').value.trim();
             const pw = document.getElementById('pw').value;
-            if (!name || !uid || !pw) return msg("FILL ALL FIELDS!");
+            if (!uid || !pw) return msg("ENTER BOT UID AND PASSWORD TO SAVE FIRST.");
             try {
                 const res = await fetch('/api/account', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,uid,password:pw})});
                 const data = await res.json();
-                if (!res.ok || data.status !== 'success') throw new Error(data.message || 'ACCOUNT SAVE FAILED');
+                if (!res.ok || data.status !== 'success' || !data.configured) throw new Error(data.message || 'ACCOUNT SAVE FAILED');
                 localStorage.setItem('bot_name', name);
                 document.getElementById('pw').value = '';
-                msg("ACCOUNT SAVED SECURELY");
+                msg("ACCOUNT SAVED SECURELY — YOU CAN START NOW.");
             } catch (e) { msg(e.message || "ACCOUNT SAVE FAILED"); }
         }
 
@@ -969,11 +969,13 @@ async function addFriend() {
             }
         }
 
+
+
         async function loadSavedBotAccount() {
             try {
                 const r = await fetch('/api/account', {cache:'no-store'});
                 const d = await r.json();
-                if (d.status === 'success') {
+                if (r.ok && d.status === 'success') {
                     const name = document.getElementById('name');
                     const uid = document.getElementById('uid');
                     const pw = document.getElementById('pw');
@@ -981,13 +983,13 @@ async function addFriend() {
                     if (uid) uid.value = d.uid || '';
                     if (pw) pw.value = '';
                     if (d.name) localStorage.setItem('bot_name', d.name);
+                    if (d.configured) msg("SAVED BOT ACCOUNT LOADED. PASSWORD IS STORED SECURELY.");
                 }
             } catch (_) {}
         }
 
         window.onload = () => {
             loadSavedBotAccount();
-            document.getElementById('name').value = localStorage.getItem('bot_name') || "";
             refreshCreditBalance();
             loadDashboardLogs();
             setInterval(loadDashboardLogs, 4000);
