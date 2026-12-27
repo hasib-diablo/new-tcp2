@@ -354,6 +354,9 @@ def socket_connect():
         join_room("admins")
     else:
         join_room(f"user_{user['id']}")
+    with db() as con:
+        count = con.execute("SELECT COUNT(*) AS n FROM users WHERE role!=?", ("admin",)).fetchone()["n"]
+    socketio.emit("user_count", {"count": count}, room="admins")
 
 
 @app.get("/")
