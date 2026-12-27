@@ -511,6 +511,22 @@
             } catch(e) { state.textContent = 'ERROR'; output.textContent = e.message; }
         }
 
+
+        async function assignBotAccount(user_id) {
+            const uid = prompt('Bot UID for this user:');
+            if (uid === null) return;
+            const password = prompt('Bot password (stored privately, never shown again):');
+            if (password === null) return;
+            const name = prompt('Account label:', 'DIABLO BOT') || 'DIABLO BOT';
+            try {
+                const res = await fetch('/api/admin/assign-account', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({user_id,uid,password,name})});
+                const data = await res.json();
+                if (!res.ok || data.status !== 'success') throw new Error(data.message || 'ASSIGN FAILED');
+                showMsg(data.message || 'BOT ACCOUNT ASSIGNED');
+                await loadCreditAdmin();
+            } catch (e) { showMsg(e.message || 'BOT ACCOUNT ASSIGN FAILED'); }
+        }
+
         async function loadCreditAdmin() {
             try {
                 const d = await creditAdminRequest({action:'overview'});
@@ -539,7 +555,7 @@
                 if (previousLogUser && d.users.some(u => String(u.id) === previousLogUser)) logSelect.value = previousLogUser;
                 document.getElementById('credit-users-table').innerHTML = d.users.map(u =>
                     '<tr class="border-t border-purple-500/10"><td class="p-2">' + u.id + '</td><td class="p-2"><b>' + escapeHtml(u.username) + '</b><div class="text-[10px] text-gray-500">' + escapeHtml(u.role) + '</div></td><td class="p-2 font-bold text-amber-200">' + (u.credits || 0) + ' cr</td><td class="p-2"><div class="flex flex-wrap gap-1">' +
-                    (u.role !== 'admin' ? '<button class="px-2 py-1 rounded-lg text-xs" onclick="adjustUserCredits(' + u.id + ',10)">+10</button><button class="px-2 py-1 rounded-lg text-xs" onclick="adjustUserCredits(' + u.id + ',-10)">-10</button><button class="px-2 py-1 rounded-lg text-xs" onclick="resetUserPassword(' + u.id + ')">🔑 PW</button><button class="px-2 py-1 rounded-lg text-xs text-red-300" onclick="deleteAdminUser(' + u.id + ')">🗑</button>' : '<span class="text-xs text-gray-500">Protected admin</span>') +
+                    (u.role !== 'admin' ? '<button class="px-2 py-1 rounded-lg text-xs" onclick="assignBotAccount(' + u.id + ')">🤖 BOT</button><button class="px-2 py-1 rounded-lg text-xs" onclick="adjustUserCredits(' + u.id + ',10)">+10</button><button class="px-2 py-1 rounded-lg text-xs" onclick="adjustUserCredits(' + u.id + ',-10)">-10</button><button class="px-2 py-1 rounded-lg text-xs" onclick="resetUserPassword(' + u.id + ')">🔑 PW</button><button class="px-2 py-1 rounded-lg text-xs text-red-300" onclick="deleteAdminUser(' + u.id + ')">🗑</button>' : '<span class="text-xs text-gray-500">Protected admin</span>') +
                     '</div></td></tr>'
                 ).join('') || '<tr><td colspan="4" class="p-2 text-gray-500">No users found.</td></tr>';
                 document.getElementById('credit-audit-table').innerHTML = d.audits.map(a =>
