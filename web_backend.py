@@ -177,22 +177,44 @@ def read_account(user_id):
 
 
 def write_account(user_id, uid, password, name="DIABLO BOT"):
-    uid, password = str(uid or "").strip(), str(password or "").strip()
-    if not uid.isdigit() or not password or len(password) > 512:
-        raise ValueError("Valid bot_uid and bot_password are required.")
+    uid = str(uid or "").strip()
+    # Do not trim a supplied password: spaces may be part of the credential.
+    password = "" if password is None else str(password)
+    if not uid.isdigit() or not password or not password.strip() or len(password) > 512:
+        raise ValueError("Enter a valid numeric bot UID and a non-empty bot password.")
+    target_id = int(user_id)
     for folder in USERS_DIR.iterdir():
-        if folder.is_dir() and folder.name.isdigit() and int(folder.name) != int(user_id):
+        if folder.is_dir() and folder.name.isdigit() and int(folder.name) != target_id:
             other = read_account(int(folder.name))
             if other and other["bot_uid"] == uid:
                 raise ValueError("This bot UID is already assigned to another user.")
-    path = account_file(user_id)
-    path.write_text(f"bot_uid={uid}\nbot_password={password}\n", encoding="utf-8")
+
+    path = account_file(target_id)
+    payload = f"bot_uid={uid}\\nbot_password={password}\\n"
+    temp_path = path.with_name("bot.txt.tmp")
     try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
+        temp_path.write_text(payload, encoding="utf-8")
+        try:
+            os.chmod(temp_path, 0o600)
+        except OSError:
+            pass
+        os.replace(temp_path, path)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+        saved = read_account(target_id)
+        if not saved or saved["bot_uid"] != uid or saved["bot_password"] != password.strip():
+            raise OSError("Credential file verification failed. Check DIABLO_DATA_DIR storage permissions.")
+    finally:
+        try:
+            if temp_path.exists():
+                temp_path.unlink()
+        except OSError:
+            pass
+
     with db() as con:
-        con.execute("UPDATE users SET bot_name=? WHERE id=?", (str(name or "DIABLO BOT")[:40], int(user_id)))
+        con.execute("UPDATE users SET bot_name=? WHERE id=?", (str(name or "DIABLO BOT")[:40], target_id))
         con.commit()
 
 
@@ -464,13 +486,25 @@ def api_account():
         account = read_account(user["id"])
         return jsonify(status="success", configured=bool(account),
                        name=user.get("bot_name") or "DIABLO BOT",
-                       uid=account["bot_uid"] if account else "")
-    data = request.get_json(silent=True) or {}
+                       uid=account["bot_uid"] if account else "",
+                       password_saved=bool(account))
+    data = request.get_json(silent=True) or request.form.to_dict()
+    uid = data.get("uid") or data.get("bot_uid")
+    password = data.get("password")
+    if password is None:
+        password = data.get("pw")
+    if password is None:
+        password = data.get("bot_password")
     try:
-        write_account(user["id"], data.get("uid"), data.get("password") or data.get("pw"), data.get("name"))
-        emit_log(user["id"], "Bot account configuration saved.")
-        return jsonify(status="success", message="Account saved securely.")
-    except ValueError as exc:
+        write_account(user["id"], uid, password, data.get("name") or "DIABLO BOT")
+        saved = read_account(user["id"])
+        if not saved:
+            raise OSError("Credential save verification failed.")
+        emit_log(user["id"], "Bot account configuration saved and verified.")
+        return jsonify(status="success", configured=True, password_saved=True,
+                       message="Bot UID and password saved securely.")
+    except (ValueError, OSError) as exc:
+        app.logger.exception("Bot account save failed")
         return jsonify(status="error", message=str(exc)), 400
 
 
