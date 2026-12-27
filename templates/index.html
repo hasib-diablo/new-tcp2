@@ -828,7 +828,8 @@ async function control(action) {
     const uid = document.getElementById('uid').value.trim();
     const pw = document.getElementById('pw').value;
     if (!name) return msg("ENTER BOT NICKNAME");
-    if ((action === "start" || action === "restart") && (!uid || !pw)) return msg("ENTER UID AND PASSWORD, THEN SAVE ACCOUNT");
+    // Credentials are stored server-side by /api/account. The password field is
+    // intentionally blank after saving; let the backend validate the saved file.
     localStorage.setItem('bot_name', name);
     
     
