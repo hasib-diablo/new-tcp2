@@ -538,7 +538,7 @@
             const name = localStorage.getItem('bot_name');
             if(!name) return msg("SETUP NAME FIRST!");
             try {
-                const res = await fetch('/api/control', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({action: act, name, uid, password: pw}) });
+                const res = await fetch('/api/control', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({action: act, name}) });
                 const d = await res.json(); msg(d.message);
                 if(d.status === 'success') updateStat(d.running, d.started_at);
             } catch(e) { msg("SERVER ERROR"); }
@@ -615,12 +615,7 @@ async function control(action) {
         const res = await fetch('/api/control', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ 
-                action: action, 
-                name: name, 
-                uid: uid, 
-                pw: pw 
-            })
+            body: JSON.stringify({ action: action, name: name })
         });
         
         const data = await res.json();
@@ -840,7 +835,7 @@ async function control(action) {
     const buttons = document.querySelectorAll('#page-control button[onclick^="control("]');
     buttons.forEach(button => button.disabled = true);
     try {
-        const res = await fetch('/api/control', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,name,uid,pw})});
+        const res = await fetch('/api/control', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,name})});
         const data = await res.json();
         // A duplicate Start is an informational state, not a control failure.
         if (res.status === 409 && data.running === true) {
