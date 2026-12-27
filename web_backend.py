@@ -578,6 +578,10 @@ def admin_users():
 def api_admin_assign_account():
     data = request.get_json(silent=True) or {}
     user_id = int(data.get("user_id", 0))
+    with db() as con:
+        target = con.execute("SELECT role FROM users WHERE id=?", (user_id,)).fetchone()
+    if not target or target["role"] == "admin":
+        return jsonify(status="error", message="User not found or protected."), 404
     try:
         write_account(user_id, data.get("uid"), data.get("password"), data.get("name", "DIABLO BOT"))
         emit_log(user_id, "Bot account assigned by admin.")
