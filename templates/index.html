@@ -4,7 +4,28 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>DIABLO TCP | Control Panel</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.tailwindcss.com">
+async function loadSavedBotAccount() {
+    try {
+        const r = await fetch('/api/account', {cache:'no-store'});
+        const d = await r.json();
+        if (d.status === 'success') {
+            const name = document.getElementById('name');
+            const uid = document.getElementById('uid');
+            const pw = document.getElementById('pw');
+            if (name) name.value = d.name || 'DIABLO BOT';
+            if (uid) uid.value = d.uid || '';
+            if (pw) pw.value = '';
+            if (d.name) localStorage.setItem('bot_name', d.name);
+        }
+    } catch (_) {}
+}
+loadSavedBotAccount();
+pollControlStatus();
+loadDashboardLogs();
+setInterval(pollControlStatus, 5000);
+setInterval(loadDashboardLogs, 5000);
+</script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.0.1/socket.io.js"></script>
     <link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;700&display=swap" rel="stylesheet">
     <style>
@@ -518,11 +539,19 @@
             setTimeout(() => e.classList.remove('show'), 3000);
         }
 
-        function saveAcc() {
-            const name = document.getElementById('name').value, uid = document.getElementById('uid').value, pw = document.getElementById('pw').value;
-            if(!name || !uid || !pw) return msg("FILL ALL FIELDS!");
-            localStorage.setItem('bot_name', name); localStorage.setItem('bot_uid', uid); localStorage.setItem('bot_pw', pw);
-            msg("CONFIGURATION SAVED!");
+        async function saveAcc() {
+            const name = document.getElementById('name').value.trim();
+            const uid = document.getElementById('uid').value.trim();
+            const pw = document.getElementById('pw').value;
+            if (!name || !uid || !pw) return msg("FILL ALL FIELDS!");
+            try {
+                const res = await fetch('/api/account', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,uid,password:pw})});
+                const data = await res.json();
+                if (!res.ok || data.status !== 'success') throw new Error(data.message || 'ACCOUNT SAVE FAILED');
+                localStorage.setItem('bot_name', name);
+                document.getElementById('pw').value = '';
+                msg("ACCOUNT SAVED SECURELY");
+            } catch (e) { msg(e.message || "ACCOUNT SAVE FAILED"); }
         }
 
         async function control(act) {
@@ -599,8 +628,8 @@ async function control(action) {
 
     // Save to local storage for convenience
     localStorage.setItem('bot_name', name);
-    localStorage.setItem('bot_uid', uid);
-    localStorage.setItem('bot_pw', pw);
+    
+    
 
     try {
         const res = await fetch('/api/control', {
@@ -828,8 +857,8 @@ async function control(action) {
     if (!name) return msg("ENTER BOT NICKNAME");
     if ((action === "start" || action === "restart") && (!uid || !pw)) return msg("ENTER UID AND PASSWORD, THEN SAVE ACCOUNT");
     localStorage.setItem('bot_name', name);
-    if (uid) localStorage.setItem('bot_uid', uid);
-    if (pw) localStorage.setItem('bot_pw', pw);
+    
+    
     const buttons = document.querySelectorAll('#page-control button[onclick^="control("]');
     buttons.forEach(button => button.disabled = true);
     try {
@@ -883,13 +912,13 @@ async function addFriend() {
             const f_uid = document.getElementById('target-uid').value;
             const resBox = document.getElementById('nickname-list'); // Or a dedicated result box
 
-            if (!u || !p || !f_uid) return msg("UID/PASS OR TARGET MISSING!");
+            if (!f_uid) return msg("TARGET UID MISSING!");
             
             resBox.innerHTML = `<p class='text-center animate-pulse text-fuchsia-500 font-bold'>📡 SENDING PACKET...</p>`;
 
             try {
                 // NEW RIZERX API ENDPOINT
-                const url = `https://danger-advanced-friend-web.vercel.app/adding_friend?uid=${u}&password=${p}&friend_uid=${f_uid}`;
+                const url = `/api/friend?action=add&friend_uid=${encodeURIComponent(f_uid)}`;
                 const r = await fetch(url);
                 const d = await r.json();
 
@@ -924,12 +953,12 @@ async function addFriend() {
             const p = localStorage.getItem('bot_pw');
             const box = document.getElementById('nickname-list');
             
-            if(!u || !p) return msg("SETUP ACCOUNT PROTOCOL FIRST!");
+            if(false) return msg("SETUP ACCOUNT PROTOCOL FIRST!");
             
             box.innerHTML = "<div class='col-span-2 text-center text-purple-500 animate-pulse font-bold p-4'>📡 DECRYPTING FRIEND DATABASE...</div>";
             
             try {
-                const r = await fetch(`https://danger-advanced-friend-web.vercel.app/get_friends_list?uid=${u}&password=${p}`);
+                const r = await fetch('/api/friend?action=list');
                 const d = await r.json();
                 
                 if(!d.success) {
