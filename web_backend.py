@@ -7,6 +7,8 @@ import secrets
 import string
 import threading
 import subprocess
+import sys
+import requests
 from pathlib import Path
 from datetime import datetime
 from functools import wraps
@@ -256,7 +258,7 @@ def start_process(user_id):
         })
         Path(env["DIABLO_DATA_DIR"]).mkdir(parents=True, exist_ok=True)
         proc = subprocess.Popen(
-            [os.environ.get("PYTHON", "python"), str(BASE_DIR / "main.py")],
+            [sys.executable, str(BASE_DIR / "main.py")],
             cwd=str(BASE_DIR), env=env, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, text=True, bufsize=1
         )
@@ -457,6 +459,8 @@ def api_control():
     uid = int(user["id"])
     if action in ("start", "restart"):
         try:
+            if not read_account(uid):
+                return jsonify(status="error", message="Save your bot_uid and bot_password first."), 400
             if process_running(uid) and action == "start":
                 st = control_status(uid)
                 return jsonify(status="success", message="Bot is already running.", **st)
@@ -688,6 +692,43 @@ def api_coupon_redeem():
         credits = con.execute("SELECT credits FROM users WHERE id=?", (user["id"],)).fetchone()["credits"]
     return jsonify(status="success", message="Coupon redeemed.", credits=credits)
 
+
+
+
+@app.get("/api/friend")
+@login_required
+def api_friend():
+    user = current_user()
+    account = read_account(user["id"])
+    if not account:
+        return jsonify(success=False, message="Save your bot account first."), 400
+    action = request.args.get("action", "list").lower()
+    params = {"uid": account["bot_uid"], "password": account["bot_password"]}
+    if action == "add":
+        friend_uid = request.args.get("friend_uid", "").strip()
+        if not friend_uid.isdigit():
+            return jsonify(success=False, message="Enter a valid target UID."), 400
+        params["friend_uid"] = friend_uid
+        endpoint = "https://danger-advanced-friend-web.vercel.app/adding_friend"
+    elif action == "list":
+        endpoint = "https://danger-advanced-friend-web.vercel.app/get_friends_list"
+    else:
+        return jsonify(success=False, message="Unknown friend action."), 400
+    try:
+        response = requests.get(endpoint, params=params, timeout=25)
+        response.raise_for_status()
+        return jsonify(response.json())
+    except Exception:
+        return jsonify(success=False, message="Friend service is temporarily unavailable."), 502
+
+
+@app.post("/api/admin/broadcast")
+@admin_required
+def api_admin_broadcast():
+    data = request.get_json(silent=True) or {}
+    message = str(data.get("message", ""))[:1000]
+    socketio.emit("broadcast_msg", {"message": message})
+    return jsonify(status="success", message="Broadcast sent.")
 
 @app.get("/api/admin/task-links")
 @admin_required
