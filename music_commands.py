@@ -1,7 +1,12 @@
-"""DIABLO Music command handlers (command/API layer only; no extra game login)."""
+"""DIABLO music commands: YouTube search, persistent queue and audio downloads.
+
+This module deliberately does not claim in-game voice playback: the current TCP
+client has no audio/Team Voice transport implementation.
+"""
 import asyncio
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -15,18 +20,30 @@ def _key(chat_id, uid):
     return str(chat_id or uid)
 
 
-def _playlist_path(uid):
+def _music_dir():
     root = Path(os.environ.get("DIABLO_DATA_DIR", "data")) / "music_cache"
     root.mkdir(parents=True, exist_ok=True)
-    return root / f"queue_{uid}.json"
+    return root
+
+
+def _playlist_path(uid):
+    return _music_dir() / f"queue_{uid}.json"
+
+
+def _downloads_path(uid):
+    return _music_dir() / f"downloads_{uid}.json"
+
+
+def _load_json(path, default):
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+        return value if isinstance(value, type(default)) else default
+    except Exception:
+        return default
 
 
 def _load_queue(uid):
-    try:
-        data = json.loads(_playlist_path(uid).read_text(encoding="utf-8"))
-        return data if isinstance(data, list) else []
-    except Exception:
-        return []
+    return _load_json(_playlist_path(uid), [])
 
 
 def _save_queue(uid, queue):
@@ -36,24 +53,107 @@ def _save_queue(uid, queue):
         print(f"[MUSIC QUEUE SAVE] {exc}")
 
 
+def _load_downloads(uid):
+    return _load_json(_downloads_path(uid), [])
+
+
+def _save_downloads(uid, items):
+    _downloads_path(uid).write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
 def _search_sync(query):
     from yt_dlp import YoutubeDL
-    opts = {"quiet": True, "no_warnings": True, "extract_flat": True, "skip_download": True,
-            "noplaylist": True, "default_search": "ytsearch5"}
+
+    query = query.strip()
+    if not query:
+        return []
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+        "extract_flat": "in_playlist",
+        "noplaylist": True,
+        "ignoreerrors": True,
+        "socket_timeout": 20,
+        "retries": 2,
+        "extractor_retries": 2,
+        "remote_components": ["ejs:github"],
+        "default_search": "ytsearch5",
+    }
+    errors = []
+    for target in (f"ytsearch5:{query}", query):
+        try:
+            with YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(target, download=False)
+            entries = (info or {}).get("entries") or []
+            out = []
+            for item in entries:
+                if not item:
+                    continue
+                vid = item.get("id")
+                url = item.get("webpage_url") or item.get("url")
+                if not url and vid:
+                    url = f"https://www.youtube.com/watch?v={vid}"
+                if not url:
+                    continue
+                out.append({
+                    "id": str(vid or ""),
+                    "title": str(item.get("title") or "Unknown"),
+                    "url": url,
+                    "duration": item.get("duration_string") or item.get("duration") or "?",
+                })
+                if len(out) == 5:
+                    break
+            if out:
+                return out
+        except Exception as exc:
+            errors.append(str(exc))
+    if errors:
+        raise RuntimeError(errors[-1])
+    return []
+
+
+def _download_sync(item, uid):
+    from yt_dlp import YoutubeDL
+
+    folder = _music_dir() / f"user_{re.sub(r'[^0-9A-Za-z_-]', '_', str(uid))}"
+    folder.mkdir(parents=True, exist_ok=True)
+    safe_title = re.sub(r"[^0-9A-Za-z._ -]", "", str(item.get("title") or "song"))[:70].strip()
+    opts = {
+        "format": "bestaudio/best",
+        "outtmpl": str(folder / "%(id)s.%(ext)s"),
+        "noplaylist": True,
+        "quiet": True,
+        "no_warnings": True,
+        "socket_timeout": 30,
+        "retries": 3,
+        "remote_components": ["ejs:github"],
+        "postprocessors": [{
+            "key": "FFmpegExtractAudio",
+            "preferredcodec": "mp3",
+            "preferredquality": "192",
+        }],
+    }
     with YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(query, download=False)
-    entries = info.get("entries") or []
-    out = []
-    for item in entries[:5]:
-        if not item:
-            continue
-        vid = item.get("id")
-        url = item.get("url") or (f"https://www.youtube.com/watch?v={vid}" if vid else None)
-        if not url:
-            continue
-        out.append({"id": vid, "title": item.get("title") or "Unknown", "url": url,
-                    "duration": item.get("duration_string") or item.get("duration") or "?"})
-    return out
+        info = ydl.extract_info(item["url"], download=True)
+        prepared = ydl.prepare_filename(info)
+    path = Path(prepared)
+    mp3_path = path.with_suffix(".mp3")
+    if mp3_path.exists():
+        path = mp3_path
+    elif not path.exists():
+        candidates = sorted(folder.glob(f"{info.get('id', '*')}.*"), key=lambda p: p.stat().st_mtime, reverse=True)
+        if not candidates:
+            raise FileNotFoundError("yt-dlp completed but no audio file was created")
+        path = candidates[0]
+    return {
+        "id": str(info.get("id") or item.get("id") or ""),
+        "title": str(info.get("title") or item.get("title") or safe_title),
+        "path": str(path),
+        "url": str(info.get("webpage_url") or item.get("url") or ""),
+        "duration": info.get("duration_string") or info.get("duration") or "?",
+        "downloaded_at": int(time.time()),
+    }
 
 
 async def handle_music_command(message, uid, chat_id, chat_type, key, iv, sender_uid=None):
@@ -61,71 +161,127 @@ async def handle_music_command(message, uid, chat_id, chat_type, key, iv, sender
     raw = (message or "").strip()
     low = raw.lower()
     room_key = _key(chat_id, uid)
-    queue = _QUEUES.setdefault(str(uid), _load_queue(uid))
+    user_key = str(uid)
+    queue = _QUEUES.setdefault(user_key, _load_queue(uid))
+    downloads = _load_downloads(uid)
 
     async def reply(text):
         from bot_core import safe_send_message
         await safe_send_message(chat_type, text, sender_uid or uid, chat_id, key, iv)
 
-    if low in ("/music", "/musichelp", "/music_help"):
-        await reply(
-            "[FFFF00]DIABLO MUSIC COMMANDS\n"
-            "[00FFFF]/search <song> - Search YouTube\n"
-            "[00FFFF]!1 to !5 - Select a search result\n"
-            "[00FFFF]/play [number] - Show/select audio source\n"
-            "[00FFFF]/queue - Show queue | /remove <number> - Remove item\n"
-            "[00FFFF]/skip - Select next queued song | /np - Current selection\n"
-            "[00FFFF]/say <text> - Generate TTS speech audio\n"
-            "[00FFFF]/volup [amount] | /voldown [amount] - Set volume level\n"
-            "[00FFFF]/pause /resume /stop - Voice playback controls\n"
-            "[00FFFF]/status /ping - Bot/API status\n"
-            "[AAAAAA]Note: This command-only build has no Team Voice playback engine."
-        )
-        return True
-
-    if low.startswith("/search "):
-        query = raw[8:].strip()
-        if not query:
-            await reply("[FFFF00]Usage: /search <song>")
-            return True
+    async def search(query):
         await reply(f"[00FFFF]Searching YouTube: {query}")
         try:
             results = await asyncio.to_thread(_search_sync, query)
             _SEARCH_RESULTS[room_key] = results
             if not results:
-                await reply("[FF0000]No results found.")
-            else:
-                lines = [f"[FFFF00]Search results: {query}"]
-                for i, item in enumerate(results, 1):
-                    title = str(item["title"]).replace("\n", " ")[:48]
-                    lines.append(f"[FFFFFF]{i}. [00FFFF]{title} [AAAAAA]({item['duration']})")
-                lines.append("[00FF00]Reply !1-!5 to add a song to queue.")
-                await reply("\n".join(lines))
+                await reply("[FF0000]No results found. Try the full song title or artist name.")
+                return
+            lines = [f"[FFFF00]DIABLO MUSIC RESULTS: {query}"]
+            for i, item in enumerate(results, 1):
+                title = item["title"].replace("\n", " ")[:55]
+                lines.append(f"[FFFFFF]{i}. [00FFFF]{title} [AAAAAA]({item['duration']})")
+            lines.append("[00FF00]Send /play 1 (or /play 2...) to download and add it.")
+            await reply("\n".join(lines))
         except Exception as exc:
-            print(f"[MUSIC SEARCH ERROR] {exc}")
-            await reply("[FF0000]YouTube search failed. Check yt-dlp installation/network.")
+            print(f"[MUSIC SEARCH ERROR] {type(exc).__name__}: {exc}")
+            await reply("[FF0000]YouTube search failed. Update yt-dlp and check network/EJS runtime on the host.")
+    
+    async def download_result(index):
+        results = _SEARCH_RESULTS.get(room_key, [])
+        if not results:
+            await reply("[FFFF00]No active search. Use /play <song name> first.")
+            return
+        if index < 1 or index > len(results):
+            await reply(f"[FF0000]Choose a result from 1 to {len(results)}.")
+            return
+        item = results[index - 1]
+        await reply(f"[00FFFF]Downloading: {item['title'][:55]}")
+        try:
+            downloaded = await asyncio.to_thread(_download_sync, item, uid)
+            downloads = _load_downloads(uid)
+            downloads = [d for d in downloads if d.get("id") != downloaded.get("id")]
+            downloads.insert(0, downloaded)
+            _save_downloads(uid, downloads[:50])
+            queue.append(downloaded)
+            _save_queue(uid, queue)
+            _CURRENT[user_key] = downloaded
+            await reply(
+                f"[00FF00]Downloaded successfully: [00FFFF]{downloaded['title'][:55]}\n"
+                f"[FFFFFF]Saved: {Path(downloaded['path']).name}\n"
+                f"[FFFFFF]Queue position: {len(queue)}\n"
+                "[AAAAAA]Audio is downloaded and queued. In-game voice playback is not available because this TCP build has no Team Voice audio transport."
+            )
+        except Exception as exc:
+            print(f"[MUSIC DOWNLOAD ERROR] {type(exc).__name__}: {exc}")
+            await reply("[FF0000]Download failed. Check yt-dlp, FFmpeg and host network logs.")
+
+    if low in ("/music", "/musichelp", "/music_help"):
+        await reply(
+            "[FFFF00]DIABLO MUSIC COMMANDS\n"
+            "[00FFFF]/play <song> - Search YouTube\n"
+            "[00FFFF]/play - Show current search results\n"
+            "[00FFFF]/play 1 - Download result 1 and add to queue\n"
+            "[00FFFF]/search <song> - Search YouTube\n"
+            "[00FFFF]/downloads - Show downloaded songs\n"
+            "[00FFFF]/queue - Show download queue\n"
+            "[00FFFF]/remove <number> - Remove queue item\n"
+            "[00FFFF]/skip /np /say <text>\n"
+            "[AAAAAA]Downloads are saved per user. Team Voice playback is not implemented in this TCP build."
+        )
         return True
 
+    if low.startswith("/play "):
+        arg = raw.split(maxsplit=1)[1].strip()
+        if arg.isdigit():
+            await download_result(int(arg))
+        else:
+            await search(arg)
+        return True
+
+    if low == "/play":
+        results = _SEARCH_RESULTS.get(room_key, [])
+        if results:
+            lines = ["[FFFF00]LATEST YOUTUBE SEARCH RESULTS"]
+            lines += [f"[FFFFFF]{i}. [00FFFF]{x['title'][:55]}" for i, x in enumerate(results, 1)]
+            lines.append("[00FF00]Use /play 1 to download result 1.")
+            await reply("\n".join(lines))
+        elif queue:
+            lines = ["[FFFF00]DIABLO DOWNLOAD QUEUE"]
+            lines += [f"[FFFFFF]{i}. [00FFFF]{str(x.get('title','Unknown'))[:50]}" for i, x in enumerate(queue[:15], 1)]
+            lines.append("[AAAAAA]Use /downloads to view saved audio files.")
+            await reply("\n".join(lines))
+        else:
+            await reply("[FFFF00]Use /play <song name> to search and download music.")
+        return True
+
+    if low.startswith("/search "):
+        await search(raw.split(maxsplit=1)[1].strip())
+        return True
     if low == "/search":
         await reply("[FFFF00]Usage: /search <song>")
         return True
 
-    if low in ("!1", "!2", "!3", "!4", "!5") and room_key in _SEARCH_RESULTS:
-        results = _SEARCH_RESULTS.get(room_key, [])
-        idx = int(low[1:]) - 1
-        if idx < len(results):
-            item = results[idx]
-            queue.append(item)
-            _save_queue(uid, queue)
-            _SEARCH_RESULTS.pop(room_key, None)
-            await reply(f"[00FF00]Added to queue: [00FFFF]{str(item['title'])[:55]}\n[FFFFFF]Queue: {len(queue)}")
+    if low in ("!1", "!2", "!3", "!4", "!5") or (low.isdigit() and room_key in _SEARCH_RESULTS):
+        idx = int(low[1:]) if low.startswith("!") else int(low)
+        await download_result(idx)
+        return True
+
+    if low in ("/downloads", "/downloaded"):
+        downloads = _load_downloads(uid)
+        if not downloads:
+            await reply("[FFFF00]No downloaded songs yet. Use /play <song name>.")
         else:
-            await reply("[FF0000]Invalid selection number.")
+            lines = ["[FFFF00]DOWNLOADED SONGS"]
+            for i, item in enumerate(downloads[:15], 1):
+                lines.append(f"[FFFFFF]{i}. [00FFFF]{str(item.get('title','Unknown'))[:52]}")
+            lines.append("[AAAAAA]Files are stored in your private music_cache folder.")
+            await reply("\n".join(lines))
         return True
 
     if low in ("/queue", "/playlist"):
         if not queue:
-            await reply("[FFFF00]Queue is empty. Use /search <song>.")
+            await reply("[FFFF00]Queue is empty. Use /play <song name>.")
         else:
             lines = ["[FFFF00]DIABLO MUSIC QUEUE"]
             lines += [f"[FFFFFF]{i}. [00FFFF]{str(item.get('title','Unknown'))[:48]}" for i, item in enumerate(queue[:15], 1)]
@@ -142,59 +298,37 @@ async def handle_music_command(message, uid, chat_id, chat_type, key, iv, sender
             await reply(f"[00FF00]Removed: {str(removed.get('title','Unknown'))[:55]}")
         return True
 
-    if low == "/play":
+    if low == "/skip":
         if not queue:
-            await reply("[FFFF00]Queue is empty. Use /search <song>.")
+            await reply("[FFFF00]Queue is empty.")
         else:
-            lines = ["[FFFF00]DIABLO MUSIC QUEUE"]
-            lines += [f"[FFFFFF]{i}. [00FFFF]{str(item.get('title','Unknown'))[:48]}" for i, item in enumerate(queue[:15], 1)]
-            lines.append("[AAAAAA]Use /play <number> to show its source URL.")
-            await reply("\n".join(lines))
+            item = queue.pop(0)
+            _save_queue(uid, queue)
+            _CURRENT[user_key] = item
+            await reply(f"[00FFFF]Selected next download: {str(item.get('title','Unknown'))[:55]}\n[AAAAAA]Voice playback transport is not available in this build.")
         return True
 
-    if low.startswith("/play "):
-        arg = raw.split(maxsplit=1)[1].strip()
-        if not arg.isdigit() or not (1 <= int(arg) <= len(queue)):
-            await reply(f"[FF0000]Usage: /play <number> (1-{len(queue)})")
-        else:
-            item = queue[int(arg) - 1]
-            _CURRENT[str(uid)] = item
-            await reply(f"[00FF00]Selected: [00FFFF]{str(item.get('title','Unknown'))[:55]}\n[FFFFFF]Source: {item.get('url','')}\n[AAAAAA]Audio playback is not available in this command-only build.")
-        return True
-
-    if low == "/say" or low.startswith("/say "):
-        text = raw[4:].strip()
-        if not text:
+    if low in ("/say",) or low.startswith("/say "):
+        text_value = raw[4:].strip()
+        if not text_value:
             await reply("[FFFF00]Usage: /say <text>")
             return True
-        if len(text) > 500:
+        if len(text_value) > 500:
             await reply("[FF0000]Text too long. Maximum 500 characters.")
             return True
         try:
             import edge_tts
-            out_dir = Path(os.environ.get("DIABLO_DATA_DIR", "data")) / "music_cache"
-            out_dir.mkdir(parents=True, exist_ok=True)
-            out_file = out_dir / f"say_{uid}_{int(time.time())}.mp3"
-            tts = edge_tts.Communicate(text, "en-US-ChristopherNeural", rate="-10%", pitch="-15Hz")
+            out_file = _music_dir() / f"say_{user_key}_{int(time.time())}.mp3"
+            tts = edge_tts.Communicate(text_value, "en-US-ChristopherNeural", rate="-10%", pitch="-15Hz")
             await tts.save(str(out_file))
-            await reply(f"[00FF00]TTS audio generated successfully: {out_file.name}\n[AAAAAA]Voice playback requires the Team Voice engine, which is not included in this command-only build.")
+            await reply(f"[00FF00]TTS generated: {out_file.name}\n[AAAAAA]Voice playback transport is not available in this build.")
         except Exception as exc:
-            print(f"[MUSIC TTS ERROR] {exc}")
+            print(f"[MUSIC TTS ERROR] {type(exc).__name__}: {exc}")
             await reply("[FF0000]TTS generation failed. Check edge-tts/network installation.")
         return True
 
-    if low == "/skip":
-        if not queue:
-            await reply("[FFFF00]Queue is empty. Use /search <song>.")
-        else:
-            item = queue.pop(0)
-            _CURRENT[str(uid)] = item
-            _save_queue(uid, queue)
-            await reply(f"[00FFFF]Next selected: {str(item.get('title','Unknown'))[:55]}\n[AAAAAA]Use /play <number> to inspect the source; playback engine is not connected.")
-        return True
-
     if low in ("/pause", "/resume", "/stop"):
-        await reply("[FFFF00]Team Voice playback engine is not connected in this command-only build.")
+        await reply("[FFFF00]Voice playback is not connected: Team Voice audio transport is missing.")
         return True
 
     if low.startswith("/volup") or low.startswith("/voldown"):
@@ -203,29 +337,24 @@ async def handle_music_command(message, uid, chat_id, chat_type, key, iv, sender
             amount = int(parts[1]) if len(parts) > 1 else 15
         except ValueError:
             amount = 15
-        current = _VOLUMES.get(str(uid), 100)
+        current = _VOLUMES.get(user_key, 100)
         current = min(500, max(10, current + (amount if low.startswith("/volup") else -amount)))
-        _VOLUMES[str(uid)] = current
-        await reply(f"[00FF00]Volume setting: {current}% (applies when a voice playback engine is connected).")
+        _VOLUMES[user_key] = current
+        await reply(f"[00FF00]Volume setting: {current}% (voice transport is not connected).")
         return True
 
-    if low in ("/status", "/ping"):
-        await reply(f"[00FF00]Music command/API layer online | Queue: {len(queue)} | TTS: available if edge-tts installed | Voice playback: not connected.")
+    if low in ("/status", "/ping", "/pingmusic"):
+        await reply(f"[00FF00]Music search/download online | Queue: {len(queue)} | Downloads: {len(_load_downloads(uid))} | Voice playback: unavailable.")
         return True
 
     if low in ("/np", "/nowplaying"):
-        current = _CURRENT.get(str(uid))
+        current = _CURRENT.get(user_key)
         if current:
-            await reply(f"[00FFFF]Selected: {str(current.get('title','Unknown'))[:55]}")
+            await reply(f"[00FFFF]Selected/downloaded: {str(current.get('title','Unknown'))[:55]}")
         elif queue:
             await reply(f"[00FFFF]Next in queue: {str(queue[0].get('title','Unknown'))[:55]}")
         else:
-            await reply("[FFFF00]Queue is empty.")
-        return True
-
-    if low == "/pingmusic":
-        start = time.monotonic()
-        await reply(f"[00FF00]Music API ready | {int((time.monotonic()-start)*1000)}ms")
+            await reply("[FFFF00]Nothing selected.")
         return True
 
     return False
