@@ -23,9 +23,25 @@ DB_PATH = DATA_DIR / "users.db"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 USERS_DIR.mkdir(parents=True, exist_ok=True)
 
+def persistent_secret():
+    configured = os.environ.get("SECRET_KEY")
+    if configured:
+        return configured
+    path = DATA_DIR / "secret_key.txt"
+    if path.exists():
+        return path.read_text(encoding="utf-8").strip()
+    value = secrets.token_hex(48)
+    path.write_text(value, encoding="utf-8")
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return value
+
+
 app = Flask(__name__, template_folder=str(BASE_DIR / "templates"))
 app.config.update(
-    SECRET_KEY=os.environ.get("SECRET_KEY") or secrets.token_hex(32),
+    SECRET_KEY=persistent_secret(),
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=os.environ.get("COOKIE_SECURE", "false").lower() == "true",
@@ -440,7 +456,7 @@ def api_account():
         account = read_account(user["id"])
         return jsonify(status="success", configured=bool(account),
                        name=user.get("bot_name") or "DIABLO BOT",
-                       uid=(account["bot_uid"][:2] + "****" + account["bot_uid"][-2:]) if account else "")
+                       uid=account["bot_uid"] if account else "")
     data = request.get_json(silent=True) or {}
     try:
         write_account(user["id"], data.get("uid"), data.get("password") or data.get("pw"), data.get("name"))
@@ -566,6 +582,47 @@ def api_admin_assign_account():
     except Exception as exc:
         return jsonify(status="error", message=str(exc)), 400
 
+
+
+@app.post("/api/admin/control")
+@admin_required
+def api_admin_control():
+    data = request.get_json(silent=True) or {}
+    user_id = int(data.get("user_id", 0))
+    action = str(data.get("action", "")).lower()
+    with db() as con:
+        target = con.execute("SELECT id,role,credits,remaining_seconds,expires_at FROM users WHERE id=?", (user_id,)).fetchone()
+    if not target or target["role"] == "admin":
+        return jsonify(status="error", message="User not found or protected."), 404
+    try:
+        if action == "stop":
+            st = control_status(user_id)
+            stop_process(user_id, force=True)
+            with db() as con:
+                con.execute("UPDATE users SET remaining_seconds=?,expires_at=0,started_at=0 WHERE id=?", (st["rem_sec"], user_id))
+                con.commit()
+        elif action in ("start", "restart"):
+            if not read_account(user_id):
+                return jsonify(status="error", message="User has no assigned bot account."), 400
+            remaining = max(0, int(target["expires_at"] - time.time())) if target["expires_at"] else int(target["remaining_seconds"] or 0)
+            credits = int(target["credits"])
+            if action == "restart":
+                stop_process(user_id, force=True)
+            if remaining <= 0:
+                if credits <= 0:
+                    return jsonify(status="error", message="User has no credits remaining."), 403
+                credits -= 1
+                remaining = 7200
+            with db() as con:
+                con.execute("UPDATE users SET credits=?,remaining_seconds=?,expires_at=?,started_at=? WHERE id=?", (credits,remaining,time.time()+remaining,time.time(),user_id))
+                con.commit()
+            start_process(user_id)
+        else:
+            return jsonify(status="error", message="Unknown control action."), 400
+        emit_log(user_id, f"Bot {action} requested by admin.")
+        return jsonify(status="success", message=f"User bot {action} complete.", **control_status(user_id))
+    except Exception as exc:
+        return jsonify(status="error", message=str(exc)), 400
 
 @app.get("/api/admin/user-logs")
 @admin_required
