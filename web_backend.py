@@ -649,7 +649,7 @@ def api_admin_credit():
     admin = current_user()
     with db() as con:
         if action == "overview":
-            users = [dict(x) for x in con.execute("SELECT id,username,role,credits FROM users ORDER BY id")]
+            users = admin_users()
             coupons = [dict(x) for x in con.execute("SELECT * FROM coupons ORDER BY id DESC")]
             audits = [dict(x) for x in con.execute("SELECT * FROM audits ORDER BY id DESC LIMIT 200")]
             logs = [dict(x) for x in con.execute("SELECT l.created_at,l.message,u.username,l.user_id FROM logs l JOIN users u ON u.id=l.user_id ORDER BY l.id DESC LIMIT 100")]
