@@ -15,6 +15,24 @@ from bot_core import (
 )
 import random
 
+
+def load_bot_credentials():
+    config_path = os.environ.get('BOT_CONFIG_PATH') or os.environ.get('DIABLO_BOT_CONFIG') or os.path.join(os.path.dirname(__file__), 'bot.txt')
+    if not os.path.isfile(config_path):
+        raise FileNotFoundError('Private bot.txt is missing. Add bot_uid=... and bot_password=... to the assigned account file.')
+    values = {}
+    with open(config_path, 'r', encoding='utf-8') as handle:
+        for line in handle:
+            line = line.strip()
+            if not line or line.startswith('#') or '=' not in line:
+                continue
+            key, value = line.split('=', 1)
+            values[key.strip().lower()] = value.strip()
+    uid, password = values.get('bot_uid', ''), values.get('bot_password', '')
+    if not uid or not password:
+        raise ValueError('bot.txt must contain bot_uid=... and bot_password=...')
+    return uid, password
+
 def get_random_color():
     colors = [
         "FF0000",
@@ -32,9 +50,12 @@ def get_random_color():
 async def MaiiiinE():
     global bot_uid, ToKen, region
 
-    Uid = '8581160750'
-    Pw = '444823200BC20E53DBFDA5CD3779BCA557159D7521D0692012BBF00E897F1065'
-    REGION_PREF = "BD"
+    try:
+        Uid, Pw = load_bot_credentials()
+    except Exception as e:
+        log("ERROR", f"Bot account configuration: {e}")
+        return
+    REGION_PREF = os.environ.get("REGION_PREF", "BD").upper()
 
     print_banner()
     log("INFO", "লগইন প্রক্রিয়া শুরু হচ্ছে ...")
@@ -244,7 +265,13 @@ async def StarTinG():
 
 
 if __name__ == '__main__':
-    try:
-        asyncio.run(StarTinG())
-    except KeyboardInterrupt:
-        print("\nবট বন্ধ করা হয়েছে।")
+    if os.environ.get("DIABLO_WORKER") == "1":
+        try:
+            asyncio.run(StarTinG())
+        except KeyboardInterrupt:
+            print("\nবট বন্ধ করা হয়েছে।")
+    else:
+        from web_backend import app, socketio
+        port = int(os.environ.get("PORT", "25067"))
+        print(f"[DIABLO WEB] Starting on 0.0.0.0:{port}", flush=True)
+        socketio.run(app, host="0.0.0.0", port=port, debug=False, allow_unsafe_werkzeug=True)
