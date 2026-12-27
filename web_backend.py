@@ -468,17 +468,17 @@ def api_control():
                 row = con.execute("SELECT credits,remaining_seconds,expires_at FROM users WHERE id=?", (uid,)).fetchone()
                 remaining = max(0, int(row["expires_at"] - time.time())) if row["expires_at"] else int(row["remaining_seconds"] or 0)
                 credits = int(row["credits"])
-                if remaining <= 0:
-                    if credits <= 0:
-                        return jsonify(status="error", message="No credits remaining. Contact admin."), 403
-                    credits -= 1
-                    remaining = 7200
-                expiry = time.time() + remaining
-                con.execute("UPDATE users SET credits=?,remaining_seconds=?,expires_at=?,started_at=? WHERE id=?",
-                            (credits, remaining, expiry, time.time(), uid))
-                con.commit()
             if action == "restart":
                 stop_process(uid, force=True)
+            if remaining <= 0:
+                if credits <= 0:
+                    return jsonify(status="error", message="No credits remaining. Contact admin."), 403
+                credits -= 1
+                remaining = 7200
+            expiry = time.time() + remaining
+            with db() as con:
+                con.execute("UPDATE users SET credits=?,remaining_seconds=?,expires_at=?,started_at=? WHERE id=?", (credits, remaining, expiry, time.time(), uid))
+                con.commit()
             start_process(uid)
             st = control_status(uid)
             emit_log(uid, f"Bot {action} requested.")
