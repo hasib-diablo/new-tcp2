@@ -138,7 +138,7 @@
         #main-ui.main-container{width:min(100% - 34px,1260px);margin:0 auto;padding:26px 0 70px;display:block!important;overflow-y:auto;overflow-x:hidden;min-height:0}
         #main-ui>div:first-child{display:flex;align-items:end!important;justify-content:space-between;gap:16px;margin:8px 2px 14px}
         #main-ui>div:first-child h2{font-size:25px!important;font-weight:850;color:#f4f1e9!important;letter-spacing:-.04em;text-transform:none!important}
-        #main-ui>div:first-child h2:before{content:"DIABLO GLORY · ADMINISTRATION";display:block;font-size:9px;letter-spacing:.22em;color:#c6b58e;margin-bottom:7px}
+        #main-ui>div:first-child h2:before{content:"DIABLO TCP · ADMINISTRATION";display:block;font-size:9px;letter-spacing:.22em;color:#c6b58e;margin-bottom:7px}
         #file-explorer-toggle{background:#ded8ca!important;color:#171512!important;box-shadow:none!important;border:1px solid #b6aa95}
         #admin-search{width:min(280px,100%);background:#10100f;border:1px solid #514b40;border-radius:12px;padding:11px 14px;color:#fff;font-size:12px;outline:none}
         .admin-toolbar{display:flex;gap:9px;align-items:center;flex-wrap:wrap}
@@ -227,7 +227,7 @@
     <header class="glass flex justify-between items-center">
         <div class="flex items-center gap-3">
             <div class="w-10 h-10 rounded-xl border border-stone-500 bg-black grid place-items-center text-amber-200 font-black">D</div>
-            <div><h1 class="font-bold">ADMIN PANEL</h1><p id="user-count" class="text-[9px] uppercase">DIABLO GLORY · MASTER CONTROL · Sessions: 0</p></div>
+            <div><h1 class="font-bold">ADMIN PANEL</h1><p id="user-count" class="text-[9px] uppercase">DIABLO TCP · MASTER CONTROL · Sessions: 0</p></div>
         </div>
         <div class="flex gap-2"><button onclick="sendBroadcast()" class="px-4 py-2 text-xs font-bold">📢 Broadcast</button><button onclick="adminExit()" class="px-4 py-2 text-xs font-bold">↪ Exit</button></div>
     </header>
@@ -685,7 +685,7 @@
             if (document.getElementById('user-log-select')?.value) loadSelectedUserLogs();
         });
         socket.on('user_count', (d) => {
-            document.getElementById('user-count').innerText = `DIABLO GLORY · MASTER CONTROL · Sessions: ${d.count}`; document.getElementById('stat-sessions').textContent = Number(d.count || 0).toLocaleString();
+            document.getElementById('user-count').innerText = `DIABLO TCP · MASTER CONTROL · Sessions: ${d.count}`; document.getElementById('stat-sessions').textContent = Number(d.count || 0).toLocaleString();
         });
     </script>
 </body>
