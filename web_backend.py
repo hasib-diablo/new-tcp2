@@ -180,6 +180,11 @@ def write_account(user_id, uid, password, name="DIABLO BOT"):
     uid, password = str(uid or "").strip(), str(password or "").strip()
     if not uid.isdigit() or not password or len(password) > 512:
         raise ValueError("Valid bot_uid and bot_password are required.")
+    for folder in USERS_DIR.iterdir():
+        if folder.is_dir() and folder.name.isdigit() and int(folder.name) != int(user_id):
+            other = read_account(int(folder.name))
+            if other and other["bot_uid"] == uid:
+                raise ValueError("This bot UID is already assigned to another user.")
     path = account_file(user_id)
     path.write_text(f"bot_uid={uid}\nbot_password={password}\n", encoding="utf-8")
     try:
