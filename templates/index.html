@@ -621,7 +621,7 @@ async function control(action) {
     const uid = document.getElementById('uid').value;
     const pw = document.getElementById('pw').value;
 
-    if (!name || (action === 'start' && (!uid || !pw))) {
+    if (!name) {
         msg("INPUT REQUIRED");
         return;
     }
@@ -698,7 +698,7 @@ socket.on('new_log', (m) => {
             const resBox = document.getElementById('clan-result');
 
             if (!gid) return msg("ENTER GUILD ID");
-            if (type === 'join' && (!uid || !pw)) return msg("SAVE YOUR GAME ACCOUNT FIRST");
+            if (false) return msg("SAVE YOUR GAME ACCOUNT FIRST");
 
             resBox.innerHTML = '<div class="p-4 text-center animate-pulse text-purple-400 font-bold">PROCESSING GUILD REQUEST...</div>';
 
