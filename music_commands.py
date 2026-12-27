@@ -118,8 +118,7 @@ def _download_sync(item, uid):
 
     folder = _music_dir() / f"user_{re.sub(r'[^0-9A-Za-z_-]', '_', str(uid))}"
     folder.mkdir(parents=True, exist_ok=True)
-    safe_title = re.sub(r"[^0-9A-Za-z._ -]", "", str(item.get("title") or "song"))[:70].strip()
-    opts = {
+    common = {
         "format": "bestaudio/best",
         "outtmpl": str(folder / "%(id)s.%(ext)s"),
         "noplaylist": True,
@@ -127,16 +126,31 @@ def _download_sync(item, uid):
         "no_warnings": True,
         "socket_timeout": 30,
         "retries": 3,
+        "extractor_retries": 3,
         "remote_components": ["ejs:github"],
-        "postprocessors": [{
+    }
+    # Prefer MP3 when FFmpeg exists; fall back to the original audio container
+    # on hosts where FFmpeg is not installed.
+    info = None
+    prepared = None
+    try:
+        opts = dict(common)
+        opts["postprocessors"] = [{
             "key": "FFmpegExtractAudio",
             "preferredcodec": "mp3",
             "preferredquality": "192",
-        }],
-    }
-    with YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(item["url"], download=True)
-        prepared = ydl.prepare_filename(info)
+        }]
+        with YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(item["url"], download=True)
+            prepared = ydl.prepare_filename(info)
+    except Exception as exc:
+        if "ffmpeg" not in str(exc).lower() and "postprocessor" not in str(exc).lower():
+            raise
+        print(f"[MUSIC] FFmpeg unavailable; saving original audio: {exc}")
+        with YoutubeDL(common) as ydl:
+            info = ydl.extract_info(item["url"], download=True)
+            prepared = ydl.prepare_filename(info)
+
     path = Path(prepared)
     mp3_path = path.with_suffix(".mp3")
     if mp3_path.exists():
@@ -148,13 +162,12 @@ def _download_sync(item, uid):
         path = candidates[0]
     return {
         "id": str(info.get("id") or item.get("id") or ""),
-        "title": str(info.get("title") or item.get("title") or safe_title),
+        "title": str(info.get("title") or item.get("title") or path.stem),
         "path": str(path),
         "url": str(info.get("webpage_url") or item.get("url") or ""),
         "duration": info.get("duration_string") or info.get("duration") or "?",
         "downloaded_at": int(time.time()),
     }
-
 
 async def handle_music_command(message, uid, chat_id, chat_type, key, iv, sender_uid=None):
     """Return True when a music command was handled; False for normal TCP commands."""
