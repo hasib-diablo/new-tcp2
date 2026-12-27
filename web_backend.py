@@ -190,7 +190,7 @@ def write_account(user_id, uid, password, name="DIABLO BOT"):
                 raise ValueError("This bot UID is already assigned to another user.")
 
     path = account_file(target_id)
-    payload = f"bot_uid={uid}\\nbot_password={password}\\n"
+    payload = f"bot_uid={uid}\nbot_password={password}\n"
     temp_path = path.with_name("bot.txt.tmp")
     try:
         temp_path.write_text(payload, encoding="utf-8")
