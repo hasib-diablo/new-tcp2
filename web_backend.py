@@ -892,9 +892,21 @@ def api_admin_files_list():
     return jsonify(status="success", files=[])
 
 
+def reconcile_runtime():
+    # Preserve the unused part of a paid run window across a web redeploy.
+    with db() as con:
+        rows = con.execute("SELECT id,expires_at FROM users WHERE expires_at>0").fetchall()
+        for row in rows:
+            remaining = max(0, int(float(row["expires_at"]) - time.time()))
+            con.execute("UPDATE users SET remaining_seconds=?,expires_at=0,started_at=0 WHERE id=?",
+                        (remaining, row["id"]))
+        con.commit()
+
+
 def startup():
     init_db()
     ensure_admin()
+    reconcile_runtime()
     start_monitor()
 
 
