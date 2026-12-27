@@ -1,0 +1,4 @@
+# Local fallback only. Do not commit real credentials.
+# On Railway, set BOT_UID and BOT_PASSWORD as service variables.
+bot_uid=
+bot_password=
