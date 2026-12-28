@@ -4,6 +4,8 @@
 # ═══════════════════════════════════════════════════════════════
 
 import asyncio
+import struct
+import subprocess
 import time
 import sys
 import os
@@ -72,6 +74,327 @@ h1_color = get_random_color()
 h2_color = get_random_color()
 h3_color = get_random_color()
 h4_color = get_random_color()
+
+
+
+# ===== DIABLO_AUTO_TEAM_VOICE_TRANSPORT_V1 =====
+# Voice transport is attached to the existing online session; no extra login.
+import struct
+import subprocess
+
+VOICE_APP_ID = "FFD58FB4F76F648C2A5E21EBCFA3AAE81B4C9B7D97"
+VOICE_DISPATCHERS = (("148.222.67.12", 6674), ("148.222.82.60", 6674))
+VOICE_UUID = "549d9699-0c7f-4b19-89c5-4f5b56ea9708"
+VOICE_UDP_TOKEN = 0x6050BE7E
+VOICE_UDP_HELLO_K = bytes.fromhex("e4060000")
+_voice_task = None
+_voice_client = None
+_voice_room_id = None
+_voice_loop = None
+
+def _vint(n):
+    n = int(n)
+    out = bytearray()
+    while True:
+        b = n & 0x7f
+        n >>= 7
+        out.append(b | (0x80 if n else 0))
+        if not n:
+            return bytes(out)
+
+def _vstr(field, value):
+    b = value.encode() if isinstance(value, str) else value
+    return _vint((field << 3) | 2) + _vint(len(b)) + b
+
+def _vnum(field, value):
+    return _vint(field << 3) + _vint(value)
+
+def _voice_device(region):
+    return f"{VOICE_APP_ID}{str(region or 'BD').upper()}"
+
+def _voice_inner(cmd, device):
+    return (_vnum(1, cmd) + _vnum(2, 11) + _vnum(3, 1) + _vstr(4, "samsung")
+        + _vstr(5, "14") + _vnum(6, 562135118) + _vstr(7, "armeabi-v7a")
+        + _vstr(8, "") + _vstr(9, VOICE_UUID) + _vstr(10, device[:42])
+        + _vstr(11, "voice") + _vstr(12, "SM-E135F") + _vnum(13, 1)
+        + _vstr(14, "exynos850"))
+
+def _voice_frame(body):
+    return struct.pack(">I", len(body)) + body
+
+def _voice_server_packet(chat_id, region):
+    d = _voice_device(region)
+    return _voice_frame(_vstr(1, f"{d}_{chat_id}") + _vstr(2, _voice_inner(17, d))
+                        + _vnum(3, 2) + _vstr(4, "ie"))
+
+def _voice_auth_packet(chat_id, uid, region):
+    d = _voice_device(region)
+    body = (_vstr(1, _voice_inner(7, d)) + _vstr(2, f"{d}_{chat_id}")
+        + _vnum(4, 5) + _vnum(5, 1) + _vnum(6, 1104) + _vnum(7, 0)
+        + _vnum(8, 0) + _vnum(10, 1) + _vstr(11, str(uid))
+        + _vnum(12, 0) + _vnum(14, 0) + _vnum(16, 1))
+    return _voice_frame(body)
+
+def _voice_ping_packet(session, region):
+    d = _voice_device(region)
+    return _voice_frame(_vstr(1, _voice_inner(9, d)) + _vnum(2, session))
+
+def _voice_bin_packet(session, uid, chat_id, ip, port, region):
+    d = _voice_device(region)
+    s16 = lambda x: (lambda b: struct.pack(">H", len(b)) + b)(x.encode() if isinstance(x, str) else x)
+    body = (bytes.fromhex("feffff7f04b50001") + s16(VOICE_UUID) + s16(d[:42])
+        + s16(d[42:] + "_" + str(chat_id)) + s16(str(uid)) + b"\0\0\0\0"
+        + struct.pack(">H", int(session)) + s16("0.0.0.0") + s16(ip) + b"\0\0"
+        + struct.pack(">H", int(port)) + struct.pack(">I", int(time.time()*1000) & 0xffffffff)
+        + b"\0\0\0\0")
+    return _voice_frame(body)
+
+def _voice_join_packets(session, uid, chat_id, region):
+    d = _voice_device(region)
+    a = _voice_frame(_vstr(1, _voice_inner(0x18, d)) + _vnum(2, session)
+        + _vstr(3, str(uid)) + _vnum(4, 0) + _vnum(5, 0))
+    b = _voice_frame(_vstr(1, _voice_inner(0x18, d)) + _vnum(2, session)
+        + _vstr(3, str(uid)) + _vnum(4, 1) + _vnum(5, 0))
+    c = _voice_frame(_vstr(1, _voice_inner(0x23, d)) + _vnum(2, session)
+        + _vstr(3, f"{d}_{chat_id}") + _vnum(4, 0) + _vnum(5, 2**64-1) + _vnum(6, 1))
+    allp = _voice_frame(_vstr(1, _voice_inner(0x37, d)) + _vnum(2, session)
+        + _vstr(3, f"{d}_{chat_id}") + _vstr(4, "all"))
+    type30 = _voice_frame(_vstr(1, _voice_inner(0x1e, d)) + _vnum(2, session)
+        + _vstr(3, f"{d}_{chat_id}") + _vnum(4, random.randint(0x10000000, 0x3fffffff)))
+    return type30 + a + b + c + allp
+
+def _voice_udp_hello(session):
+    return b"\x71\0\0\0" + VOICE_UDP_HELLO_K + struct.pack(">II", VOICE_UDP_TOKEN, int(session))
+
+def _voice_udp_audio(seq, ts, session, frame, ssrc):
+    return b"\x41\x6f" + struct.pack(">HIII", seq & 0xffff, ts & 0xffffffff,
+                                      ssrc & 0xffffffff, int(session)) + frame
+
+class VoiceUDP(asyncio.DatagramProtocol):
+    def __init__(self, ip, port, session):
+        self.ip, self.port, self.session = ip, int(port), int(session)
+        self.transport = None
+        self.hello_event = asyncio.Event()
+        self.ssrc = random.getrandbits(32)
+        self.seq = random.getrandbits(16)
+        self.ts = random.randint(0x10000000, 0x3fffffff)
+        self.queue = []
+        self.running = False
+        self.paused = False
+        self.task = None
+
+    def connection_made(self, transport):
+        self.transport = transport
+
+    def datagram_received(self, data, addr):
+        if data[:1] == b"\x71":
+            self.hello_event.set()
+
+    async def connect(self):
+        loop = asyncio.get_running_loop()
+        await loop.create_datagram_endpoint(lambda: self, remote_addr=(self.ip, self.port))
+        for _ in range(3):
+            self.transport.sendto(_voice_udp_hello(self.session))
+            try:
+                await asyncio.wait_for(self.hello_event.wait(), 1.0)
+                break
+            except asyncio.TimeoutError:
+                continue
+        self.running = True
+        self.task = asyncio.create_task(self._send_loop())
+
+    async def _send_loop(self):
+        tick = time.monotonic()
+        try:
+            while self.running:
+                frame = self.queue.pop(0) if self.queue and not self.paused else b"\x48"
+                if self.transport:
+                    self.transport.sendto(_voice_udp_audio(self.seq, self.ts, self.session, frame, self.ssrc))
+                self.seq = (self.seq + 1) & 0xffff
+                self.ts = (self.ts + 960) & 0xffffffff
+                tick += .02
+                await asyncio.sleep(max(0, tick - time.monotonic()))
+        except asyncio.CancelledError:
+            pass
+
+    async def stop(self):
+        self.running = False
+        self.queue.clear()
+        if self.task:
+            self.task.cancel()
+            try: await self.task
+            except BaseException: pass
+        if self.transport:
+            self.transport.close()
+            self.transport = None
+
+async def _voice_decode(body):
+    def rv(buf, pos):
+        val = shift = 0
+        while pos < len(buf):
+            b = buf[pos]; pos += 1
+            val |= (b & 127) << shift
+            if not b & 128: return val, pos
+            shift += 7
+        raise ValueError("bad voice varint")
+    out, p = {}, 0
+    while p < len(body):
+        tag, p = rv(body, p)
+        field, wire = tag >> 3, tag & 7
+        if wire == 0:
+            value, p = rv(body, p)
+        elif wire == 2:
+            ln, p = rv(body, p)
+            raw = body[p:p+ln]; p += ln
+            try:
+                s = raw.decode()
+                value = s if s.isprintable() else raw
+            except Exception:
+                value = raw
+        else:
+            raise ValueError("unsupported voice wire type")
+        out[field] = value
+    return out
+
+async def _voice_dispatch(chat_id, region):
+    pkt = _voice_server_packet(chat_id, region)
+    for host, port in VOICE_DISPATCHERS:
+        writer = None
+        try:
+            reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), 8)
+            writer.write(pkt); await writer.drain()
+            hdr = await asyncio.wait_for(reader.readexactly(4), 8)
+            size = struct.unpack(">I", hdr)[0]
+            if 0 < size <= 65535:
+                result = await _voice_decode(await asyncio.wait_for(reader.readexactly(size), 8))
+                if isinstance(result.get(1), str) and isinstance(result.get(2), int):
+                    return result[1], result[2]
+        except Exception as e:
+            print(f"[VOICE] Dispatcher {host} failed: {e}")
+        finally:
+            if writer:
+                writer.close()
+                try: await writer.wait_closed()
+                except Exception: pass
+    return None
+
+async def _voice_connect_room(chat_id, uid, reg):
+    global _voice_client, _voice_room_id
+    region_code = str(reg or "BD").upper()
+    chat_id = str(chat_id)
+    for prefix in ("VN_", "BB_", "IDC1_", region_code + "_"):
+        if chat_id.startswith(prefix):
+            chat_id = chat_id[len(prefix):]
+            break
+    redirect = await _voice_dispatch(chat_id, region_code)
+    if not redirect:
+        print(f"[VOICE] No voice server for room {chat_id}")
+        return
+    await _voice_disconnect()
+    ip, port = redirect
+    reader = writer = None
+    udp = None
+    try:
+        reader, writer = await asyncio.wait_for(asyncio.open_connection(ip, int(port)), 8)
+        writer.write(_voice_auth_packet(chat_id, int(uid), region_code)); await writer.drain()
+        hdr = await asyncio.wait_for(reader.readexactly(4), 8)
+        size = struct.unpack(">I", hdr)[0]
+        if not 0 < size <= 65535: raise ValueError("invalid voice auth response")
+        auth = await _voice_decode(await asyncio.wait_for(reader.readexactly(size), 8))
+        session, udp_port = auth.get(3), auth.get(2)
+        if not isinstance(session, int) or not isinstance(udp_port, int):
+            raise ValueError(f"voice auth rejected: {auth}")
+        udp = VoiceUDP(ip, udp_port, session)
+        await udp.connect()
+        writer.write(_voice_ping_packet(session, region_code)); await writer.drain()
+        writer.write(_voice_bin_packet(session, uid, chat_id, ip, int(port), region_code)); await writer.drain()
+        writer.write(_voice_join_packets(session, uid, chat_id, region_code)); await writer.drain()
+        _voice_client, _voice_room_id = udp, chat_id
+        print(f"[VOICE] Connected to team voice room {chat_id} ({ip}:{port}, UDP {udp_port})")
+        while not writer.is_closing():
+            try:
+                hdr = await asyncio.wait_for(reader.readexactly(4), 30)
+                n = struct.unpack(">I", hdr)[0]
+                if n <= 0 or n > 65535: break
+                await reader.readexactly(n)
+                writer.write(_voice_ping_packet(session, region_code)); await writer.drain()
+            except asyncio.TimeoutError:
+                writer.write(_voice_ping_packet(session, region_code)); await writer.drain()
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        print(f"[VOICE] Connection failed: {e}")
+    finally:
+        if _voice_client is udp:
+            _voice_client = None
+            _voice_room_id = None
+        if udp:
+            await udp.stop()
+        if writer:
+            writer.close()
+            try: await writer.wait_closed()
+            except Exception: pass
+
+async def _voice_disconnect():
+    global _voice_client, _voice_room_id, _voice_task
+    if _voice_client:
+        await _voice_client.stop()
+    _voice_client = None
+    _voice_room_id = None
+
+def _voice_room_from_packet(data):
+    # Voice room metadata is carried in a protobuf event after the squad invite is accepted.
+    try:
+        from protobuf_decoder.protobuf_decoder import Parser
+        for header_len in range(3, 7):
+            payload = data[header_len:]
+            if not payload: continue
+            parsed = Parser().parse(payload.hex())
+            def walk(items):
+                out = {}
+                for item in items:
+                    val = item.data
+                    if item.wire_type == "length_delimited":
+                        val = walk(getattr(item.data, "results", []))
+                    out[str(item.field)] = val
+                return out
+            tree = walk(getattr(parsed, "results", []))
+            def find(node):
+                if isinstance(node, dict):
+                    f5 = node.get("5")
+                    if isinstance(f5, dict):
+                        squad = f5.get("1") or node.get("1")
+                        for k in ("14", "31", "33", "17", "16", "20"):
+                            room = f5.get(k)
+                            if room and squad:
+                                return str(room)
+                    for value in node.values():
+                        found = find(value)
+                        if found: return found
+                elif isinstance(node, list):
+                    for value in node:
+                        found = find(value)
+                        if found: return found
+                return None
+            room = find(tree)
+            if room: return room
+    except Exception as e:
+        print(f"[VOICE] Room parser: {e}")
+    return None
+
+def _schedule_voice_for_room(room_id):
+    global _voice_task
+    if not room_id or _voice_room_id == str(room_id):
+        return
+    if _voice_task and not _voice_task.done():
+        _voice_task.cancel()
+    async def runner():
+        try:
+            await _voice_connect_room(str(room_id), bot_uid, region)
+        except asyncio.CancelledError:
+            pass
+    _voice_task = asyncio.create_task(runner())
+# ===== END DIABLO_AUTO_TEAM_VOICE_TRANSPORT_V1 =====
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -1907,6 +2230,11 @@ async def TcPOnLine(ip, port, key, iv, AutHToKen, reconnect_delay=0.5):
                                     print(f"\n🎯 MIMIC SUCCESS!\n   👤 From: {sender_uid}\n   🎭 Emote: {emote_id}")
                     except Exception as e:
                         print(f"❌ Mimic error: {e}")
+
+                # Detect the Team Voice room event emitted after an accepted squad invite.
+                voice_room = _voice_room_from_packet(data)
+                if voice_room:
+                    _schedule_voice_for_room(voice_room)
 
                 if not hex_data.startswith("0500"):
                     continue
