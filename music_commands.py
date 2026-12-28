@@ -212,7 +212,7 @@ async def handle_music_command(message, uid, chat_id, chat_type, key, iv, sender
             for i, item in enumerate(results, 1):
                 title = item["title"].replace("\n", " ")[:55]
                 lines.append(f"[FFFFFF]{i}. [00FFFF]{title} [AAAAAA]({item['duration']})")
-            lines.append("[00FF00]Send /play 1 (or /play 2...) to download and add it.")
+            lines.append("[00FF00]Select/download with !1, !2, !3, !4 or !5.")
             await reply("\n".join(lines))
         except Exception as exc:
             print(f"[MUSIC SEARCH ERROR] {type(exc).__name__}: {exc}")
@@ -252,7 +252,7 @@ async def handle_music_command(message, uid, chat_id, chat_type, key, iv, sender
             "[FFFF00]DIABLO MUSIC COMMANDS\n"
             "[00FFFF]/play <song> - Search YouTube\n"
             "[00FFFF]/play - Show current search results\n"
-            "[00FFFF]/play 1 - Download result 1 and add to queue\n"
+            "[00FFFF]!1 to !5 - Select/download a search result\n"
             "[00FFFF]/search <song> - Search YouTube\n"
             "[00FFFF]/downloads - Show downloaded songs\n"
             "[00FFFF]/queue - Show download queue\n"
@@ -265,7 +265,7 @@ async def handle_music_command(message, uid, chat_id, chat_type, key, iv, sender
     if low.startswith("/play "):
         arg = raw.split(maxsplit=1)[1].strip()
         if arg.isdigit():
-            await download_result(int(arg))
+            await reply("[FFFF00]Use !1 to !5 to select a search result. Plain numbers are not music selections.")
         else:
             await search(arg)
         return True
@@ -275,7 +275,7 @@ async def handle_music_command(message, uid, chat_id, chat_type, key, iv, sender
         if results:
             lines = ["[FFFF00]LATEST YOUTUBE SEARCH RESULTS"]
             lines += [f"[FFFFFF]{i}. [00FFFF]{x['title'][:55]}" for i, x in enumerate(results, 1)]
-            lines.append("[00FF00]Use /play 1 to download result 1.")
+            lines.append("[00FF00]Use !1 to !5 to select/download a result.")
             await reply("\n".join(lines))
         elif queue:
             lines = ["[FFFF00]DIABLO DOWNLOAD QUEUE"]
@@ -293,8 +293,8 @@ async def handle_music_command(message, uid, chat_id, chat_type, key, iv, sender
         await reply("[FFFF00]Usage: /search <song>")
         return True
 
-    if low in ("!1", "!2", "!3", "!4", "!5") or (low.isdigit() and room_key in _SEARCH_RESULTS):
-        idx = int(low[1:]) if low.startswith("!") else int(low)
+    if low in ("!1", "!2", "!3", "!4", "!5"):
+        idx = int(low[1:])
         await download_result(idx)
         return True
 
