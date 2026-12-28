@@ -237,11 +237,27 @@ async def handle_music_command(message, uid, chat_id, chat_type, key, iv, sender
             queue.append(downloaded)
             _save_queue(uid, queue)
             _CURRENT[user_key] = downloaded
+            playback_note = ""
+            try:
+                import bot_core as voice_core
+                voice = getattr(voice_core, "_voice_client", None)
+                if voice is not None and getattr(voice, "running", False):
+                    volume = max(0.1, min(5.0, _VOLUMES.get(user_key, 100) / 100.0))
+                    if await voice_core.voice_play_file(downloaded["path"], volume=volume):
+                        playback_note = "\\n[00FF00]Playing now in Team Voice."
+                    else:
+                        playback_note = "\\n[FF0000]Downloaded, but playback failed. Check FFmpeg/libopus."
+                else:
+                    playback_note = "\\n[FFFF00]Downloaded. Accept the team invite, then use /play 1 to play it."
+            except Exception as play_exc:
+                print(f"[MUSIC AUTOPLAY ERROR] {type(play_exc).__name__}: {play_exc}")
+                playback_note = "\\n[FF0000]Downloaded, but playback failed. Check Team Voice logs."
             await reply(
-                f"[00FF00]Downloaded successfully: [00FFFF]{downloaded['title'][:55]}\n"
-                f"[FFFFFF]Saved: {Path(downloaded['path']).name}\n"
-                f"[FFFFFF]Queue position: {len(queue)}\n"
-                "[AAAAAA]Audio is downloaded and queued. In-game voice playback is not available because this TCP build has no Team Voice audio transport."
+                f"[00FF00]Downloaded successfully: [00FFFF]{downloaded['title'][:55]}\\n"
+                f"[FFFFFF]Saved: {Path(downloaded['path']).name}\\n"
+                f"[FFFFFF]Saved list: /downloads\\n"
+                f"[FFFFFF]Play saved item: /play {downloads.index(downloaded) + 1}"
+                f"{playback_note}"
             )
         except Exception as exc:
             print(f"[MUSIC DOWNLOAD ERROR] {type(exc).__name__}: {exc}")
@@ -265,7 +281,32 @@ async def handle_music_command(message, uid, chat_id, chat_type, key, iv, sender
     if low.startswith("/play "):
         arg = raw.split(maxsplit=1)[1].strip()
         if arg.isdigit():
-            await reply("[FFFF00]Use !1 to !5 to select a search result. Plain numbers are not music selections.")
+            index = int(arg)
+            saved = _load_downloads(uid)
+            if index < 1 or index > len(saved):
+                await reply(f"[FF0000]Downloaded song not found. Use /downloads (1-{len(saved)}).")
+                return True
+            item = saved[index - 1]
+            path = Path(str(item.get("path", "")))
+            if not path.is_file():
+                await reply("[FF0000]Saved audio file is missing. Select it again with !1 to !5.")
+                return True
+            try:
+                import bot_core as voice_core
+                voice = getattr(voice_core, "_voice_client", None)
+                if voice is None or not getattr(voice, "running", False):
+                    await reply("[FFFF00]Team Voice is not connected. Accept the team invite first.")
+                else:
+                    volume = max(0.1, min(5.0, _VOLUMES.get(user_key, 100) / 100.0))
+                    played = await voice_core.voice_play_file(str(path), volume=volume)
+                    if played:
+                        _CURRENT[user_key] = item
+                        await reply(f"[00FF00]Now playing: [00FFFF]{item.get('title','Unknown')}")
+                    else:
+                        await reply("[FF0000]Playback failed. Check FFmpeg/libopus and Team Voice logs.")
+            except Exception as exc:
+                print(f"[MUSIC PLAY ERROR] {type(exc).__name__}: {exc}")
+                await reply("[FF0000]Playback failed. Check Team Voice connection and FFmpeg/libopus.")
         else:
             await search(arg)
         return True
@@ -306,7 +347,7 @@ async def handle_music_command(message, uid, chat_id, chat_type, key, iv, sender
             lines = ["[FFFF00]DOWNLOADED SONGS"]
             for i, item in enumerate(downloads[:15], 1):
                 lines.append(f"[FFFFFF]{i}. [00FFFF]{str(item.get('title','Unknown'))[:52]}")
-            lines.append("[AAAAAA]Files are stored in your private music_cache folder.")
+            lines.append("[00FF00]Play a saved song with /play <number> (example: /play 1).")
             await reply("\n".join(lines))
         return True
 
