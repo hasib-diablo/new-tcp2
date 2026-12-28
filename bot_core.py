@@ -149,7 +149,7 @@ def _voice_bin_packet(session, uid, chat_id, ip, port, region):
         + b"\0\0\0\0")
     return _voice_frame(body)
 
-def _voice_join_packets(session, uid, chat_id, region):
+def _voice_join_packets(session, uid, chat_id, region, timestamp=None):
     d = _voice_device(region)
     a = _voice_frame(_vstr(1, _voice_inner(0x18, d)) + _vnum(2, session)
         + _vstr(3, str(uid)) + _vnum(4, 0) + _vnum(5, 0))
@@ -347,27 +347,70 @@ async def _voice_connect_room(chat_id, uid, reg):
         session, udp_port = auth.get(3), auth.get(2)
         if not isinstance(session, int) or not isinstance(udp_port, int):
             raise ValueError(f"voice auth rejected: {auth}")
+
+        writer.write(_voice_ping_packet(session, region_code)); await writer.drain()
+        writer.write(_voice_bin_packet(session, uid, chat_id, ip, int(port), region_code)); await writer.drain()
+        print("[VOICE] Sent initial PING and BIN registration")
+
         udp = VoiceUDP(ip, udp_port, session)
         await udp.connect()
         await asyncio.sleep(1.5)
-        writer.write(_voice_ping_packet(session, region_code)); await writer.drain()
-        writer.write(_voice_bin_packet(session, uid, chat_id, ip, int(port), region_code)); await writer.drain()
-        writer.write(_voice_join_packets(session, uid, chat_id, region_code)); await writer.drain()
+
+        writer.write(_voice_join_packets(session, uid, chat_id, region_code, timestamp=udp.ts))
+        await writer.drain()
+        print("[VOICE] Sent stream activation + JOIN + ALL")
+
         _voice_client, _voice_room_id = udp, chat_id
+        ready = set()
+        deadline = time.monotonic() + 12.0
+        while len(ready) < 3 and time.monotonic() < deadline:
+            try:
+                hdr = await asyncio.wait_for(reader.readexactly(4), max(0.2, deadline-time.monotonic()))
+                n = struct.unpack(">I", hdr)[0]
+                if n <= 0 or n > 65535:
+                    raise ValueError(f"invalid voice event length: {n}")
+                body = await asyncio.wait_for(reader.readexactly(n), 5)
+                event = await _voice_decode(body)
+                nested = event.get(1) if isinstance(event, dict) else None
+                event_type = nested.get(1) if isinstance(nested, dict) else None
+                if event_type in (0x1F, 0x24, 0x38):
+                    ready.add(event_type)
+                    print(f"[VOICE] Voice activation ACK 0x{event_type:02x} ({len(ready)}/3)")
+                elif event:
+                    print(f"[VOICE] Voice handshake event: {event_type if event_type is not None else 'unknown'}")
+            except asyncio.TimeoutError:
+                break
+
+        print("[VOICE] Voice activation ACKs: " + ", ".join(
+            f"0x{x:02x}={'OK' if x in ready else 'missing'}" for x in (0x1F, 0x24, 0x38)
+        ))
+        writer.write(_voice_bin_packet(session, uid, chat_id, ip, int(port), region_code)); await writer.drain()
+        print("[VOICE] Sent final BIN registration; starting continuous UDP stream")
+        await asyncio.sleep(0.15)
+        udp.start_stream()
         print(f"[VOICE] Connected to team voice room {chat_id} ({ip}:{port}, UDP {udp_port})")
+
         while not writer.is_closing():
             try:
                 hdr = await asyncio.wait_for(reader.readexactly(4), 30)
                 n = struct.unpack(">I", hdr)[0]
                 if n <= 0 or n > 65535: break
-                await reader.readexactly(n)
+                body = await reader.readexactly(n)
+                try:
+                    event = await _voice_decode(body)
+                    nested = event.get(1) if isinstance(event, dict) else None
+                    event_type = nested.get(1) if isinstance(nested, dict) else None
+                    if event_type is not None:
+                        print(f"[VOICE] TCP voice event: 0x{int(event_type):02x}")
+                except Exception:
+                    pass
                 writer.write(_voice_ping_packet(session, region_code)); await writer.drain()
             except asyncio.TimeoutError:
                 writer.write(_voice_ping_packet(session, region_code)); await writer.drain()
     except asyncio.CancelledError:
         raise
     except Exception as e:
-        print(f"[VOICE] Connection failed: {e}")
+        print(f"[VOICE] Connection failed: {type(e).__name__}: {e}")
     finally:
         if _voice_client is udp:
             _voice_client = None
