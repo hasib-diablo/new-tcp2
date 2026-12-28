@@ -81,7 +81,8 @@ def _search_sync(query):
         "default_search": "ytsearch5",
     }
     errors = []
-    for target in (f"ytsearch5:{query}", query):
+    # Use SoundCloud as a fallback when YouTube blocks unauthenticated hosting IPs.
+    for target, source in ((f"ytsearch5:{query}", "YouTube"), (f"scsearch5:{query}", "SoundCloud")):
         try:
             with YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(target, download=False)
@@ -92,7 +93,7 @@ def _search_sync(query):
                     continue
                 vid = item.get("id")
                 url = item.get("webpage_url") or item.get("url")
-                if not url and vid:
+                if not url and vid and source == "YouTube":
                     url = f"https://www.youtube.com/watch?v={vid}"
                 if not url:
                     continue
@@ -101,15 +102,16 @@ def _search_sync(query):
                     "title": str(item.get("title") or "Unknown"),
                     "url": url,
                     "duration": item.get("duration_string") or item.get("duration") or "?",
+                    "source": source,
                 })
                 if len(out) == 5:
                     break
             if out:
                 return out
         except Exception as exc:
-            errors.append(str(exc))
+            errors.append(f"{source}: {exc}")
     if errors:
-        raise RuntimeError(errors[-1])
+        raise RuntimeError(" | ".join(errors))
     return []
 
 
@@ -129,6 +131,10 @@ def _download_sync(item, uid):
         "extractor_retries": 3,
         "remote_components": ["ejs:github"],
     }
+    # Optional private cookies file for YouTube; never commit cookies to GitHub.
+    cookies_file = os.environ.get("YTDLP_COOKIES_FILE") or os.environ.get("YOUTUBE_COOKIES_FILE")
+    if cookies_file and os.path.isfile(cookies_file):
+        common["cookiefile"] = cookies_file
     # Prefer MP3 when FFmpeg exists; fall back to the original audio container
     # on hosts where FFmpeg is not installed.
     info = None
@@ -144,12 +150,24 @@ def _download_sync(item, uid):
             info = ydl.extract_info(item["url"], download=True)
             prepared = ydl.prepare_filename(info)
     except Exception as exc:
-        if "ffmpeg" not in str(exc).lower() and "postprocessor" not in str(exc).lower():
+        if "ffmpeg" in str(exc).lower() or "postprocessor" in str(exc).lower():
+            print(f"[MUSIC] FFmpeg unavailable; saving original audio: {exc}")
+            with YoutubeDL(common) as ydl:
+                info = ydl.extract_info(item["url"], download=True)
+                prepared = ydl.prepare_filename(info)
+        elif "youtube" in str(item.get("url", "")).lower() or "sign in to confirm" in str(exc).lower() or "not a bot" in str(exc).lower():
+            # Hosting IPs are frequently challenged by YouTube. Try the same title on SoundCloud.
+            fallback_query = f"scsearch5:{item.get('title', '')}"
+            print(f"[MUSIC] YouTube blocked this request; trying SoundCloud: {fallback_query}")
+            with YoutubeDL(common) as ydl:
+                fallback = ydl.extract_info(fallback_query, download=False)
+                choices = [x for x in (fallback or {}).get("entries", []) if x and x.get("webpage_url")]
+                if not choices:
+                    raise RuntimeError("YouTube challenged this host and SoundCloud fallback found no playable result") from exc
+                info = ydl.extract_info(choices[0]["webpage_url"], download=True)
+                prepared = ydl.prepare_filename(info)
+        else:
             raise
-        print(f"[MUSIC] FFmpeg unavailable; saving original audio: {exc}")
-        with YoutubeDL(common) as ydl:
-            info = ydl.extract_info(item["url"], download=True)
-            prepared = ydl.prepare_filename(info)
 
     path = Path(prepared)
     mp3_path = path.with_suffix(".mp3")
@@ -198,7 +216,7 @@ async def handle_music_command(message, uid, chat_id, chat_type, key, iv, sender
             await reply("\n".join(lines))
         except Exception as exc:
             print(f"[MUSIC SEARCH ERROR] {type(exc).__name__}: {exc}")
-            await reply("[FF0000]YouTube search failed. Update yt-dlp and check network/EJS runtime on the host.")
+            await reply("[FF0000]Search failed on YouTube and SoundCloud. Check yt-dlp update and host network.")
     
     async def download_result(index):
         results = _SEARCH_RESULTS.get(room_key, [])
@@ -227,7 +245,7 @@ async def handle_music_command(message, uid, chat_id, chat_type, key, iv, sender
             )
         except Exception as exc:
             print(f"[MUSIC DOWNLOAD ERROR] {type(exc).__name__}: {exc}")
-            await reply("[FF0000]Download failed. Check yt-dlp, FFmpeg and host network logs.")
+            await reply("[FF0000]Download failed. YouTube may be blocking this host; SoundCloud fallback was also unavailable. Check host logs.")
 
     if low in ("/music", "/musichelp", "/music_help"):
         await reply(
