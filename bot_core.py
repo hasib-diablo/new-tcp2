@@ -160,7 +160,7 @@ def _voice_join_packets(session, uid, chat_id, region, timestamp=None):
     allp = _voice_frame(_vstr(1, _voice_inner(0x37, d)) + _vnum(2, session)
         + _vstr(3, f"{d}_{chat_id}") + _vstr(4, "all"))
     type30 = _voice_frame(_vstr(1, _voice_inner(0x1e, d)) + _vnum(2, session)
-        + _vstr(3, f"{d}_{chat_id}") + _vnum(4, random.randint(0x10000000, 0x3fffffff)))
+        + _vstr(3, f"{d}_{chat_id}") + _vnum(4, int(timestamp if timestamp is not None else random.randint(0x10000000, 0x3fffffff))))
     return type30 + a + b + c + allp
 
 def _voice_udp_hello(session):
