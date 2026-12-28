@@ -306,6 +306,7 @@ async def _voice_connect_room(chat_id, uid, reg):
             raise ValueError(f"voice auth rejected: {auth}")
         udp = VoiceUDP(ip, udp_port, session)
         await udp.connect()
+        await asyncio.sleep(1.5)
         writer.write(_voice_ping_packet(session, region_code)); await writer.drain()
         writer.write(_voice_bin_packet(session, uid, chat_id, ip, int(port), region_code)); await writer.drain()
         writer.write(_voice_join_packets(session, uid, chat_id, region_code)); await writer.drain()
