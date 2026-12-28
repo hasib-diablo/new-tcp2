@@ -431,41 +431,61 @@ async def _voice_disconnect():
     _voice_room_id = None
 
 def _voice_room_from_packet(data):
-    # Voice room metadata is carried in a protobuf event after the squad invite is accepted.
+    """Extract a Team Voice room id from either decoded JSON or raw protobuf bytes."""
+    def find(node):
+        if isinstance(node, dict):
+            # Decoded game packets use {"5": {"data": {...}}}; protobuf parser
+            # output uses plain field dictionaries. Check both representations.
+            f5 = node.get("5")
+            if isinstance(f5, dict):
+                f5 = f5.get("data", f5)
+                if isinstance(f5, dict):
+                    squad = f5.get("1") or node.get("1")
+                    if isinstance(squad, dict):
+                        squad = squad.get("data")
+                    for key in ("14", "31", "33", "17", "16", "20"):
+                        room = f5.get(key)
+                        if isinstance(room, dict):
+                            room = room.get("data")
+                        if room and squad:
+                            return str(room)
+            for value in node.values():
+                found = find(value)
+                if found:
+                    return found
+        elif isinstance(node, list):
+            for value in node:
+                found = find(value)
+                if found:
+                    return found
+        return None
+
     try:
-        from protobuf_decoder.protobuf_decoder import Parser
-        for header_len in range(3, 7):
-            payload = data[header_len:]
-            if not payload: continue
-            parsed = Parser().parse(payload.hex())
-            def walk(items):
-                out = {}
-                for item in items:
-                    val = item.data
-                    if item.wire_type == "length_delimited":
-                        val = walk(getattr(item.data, "results", []))
-                    out[str(item.field)] = val
-                return out
-            tree = walk(getattr(parsed, "results", []))
-            def find(node):
-                if isinstance(node, dict):
-                    f5 = node.get("5")
-                    if isinstance(f5, dict):
-                        squad = f5.get("1") or node.get("1")
-                        for k in ("14", "31", "33", "17", "16", "20"):
-                            room = f5.get(k)
-                            if room and squad:
-                                return str(room)
-                    for value in node.values():
-                        found = find(value)
-                        if found: return found
-                elif isinstance(node, list):
-                    for value in node:
-                        found = find(value)
-                        if found: return found
-                return None
-            room = find(tree)
-            if room: return room
+        if isinstance(data, (dict, list)):
+            return find(data)
+        if isinstance(data, str):
+            try:
+                return find(json.loads(data))
+            except Exception:
+                data = bytes.fromhex(data) if all(c in "0123456789abcdefABCDEF" for c in data) else data.encode()
+        if isinstance(data, (bytes, bytearray)):
+            from protobuf_decoder.protobuf_decoder import Parser
+            for header_len in range(0, min(8, len(data))):
+                payload = data[header_len:]
+                if not payload:
+                    continue
+                parsed = Parser().parse(payload.hex())
+                def walk(items):
+                    out = {}
+                    for item in items:
+                        val = item.data
+                        if item.wire_type == "length_delimited":
+                            val = walk(getattr(item.data, "results", []))
+                        out[str(item.field)] = val
+                    return out
+                room = find(walk(getattr(parsed, "results", [])))
+                if room:
+                    return room
     except Exception as e:
         print(f"[VOICE] Room parser: {e}")
     return None
@@ -2319,11 +2339,6 @@ async def TcPOnLine(ip, port, key, iv, AutHToKen, reconnect_delay=0.5):
                     except Exception as e:
                         print(f"❌ Mimic error: {e}")
 
-                # Detect the Team Voice room event emitted after an accepted squad invite.
-                voice_room = _voice_room_from_packet(data)
-                if voice_room:
-                    _schedule_voice_for_room(voice_room)
-
                 if not hex_data.startswith("0500"):
                     continue
 
@@ -2331,6 +2346,13 @@ async def TcPOnLine(ip, port, key, iv, AutHToKen, reconnect_delay=0.5):
                     packet_json = json.loads(await DeCode_PackEt(hex_data[10:]))
                 except Exception:
                     continue
+
+                # The online packet is encrypted; inspect the decoded payload here,
+                # not the raw ciphertext, to discover the accepted Team Voice room.
+                voice_room = _voice_room_from_packet(packet_json)
+                if voice_room:
+                    print(f"[VOICE] Detected Team Voice room from decoded packet: {voice_room}")
+                    _schedule_voice_for_room(voice_room)
 
                 try:
                     if ('5' in packet_json and 'data' in packet_json['5'] and
