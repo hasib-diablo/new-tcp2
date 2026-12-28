@@ -170,6 +170,49 @@ def _voice_udp_audio(seq, ts, session, frame, ssrc):
     return b"\x41\x6f" + struct.pack(">HIII", seq & 0xffff, ts & 0xffffffff,
                                       ssrc & 0xffffffff, int(session)) + frame
 
+async def opus_frames_from_file(path, bitrate="64k", volume=1.0):
+    """Convert an audio file to 20 ms mono 48 kHz Opus packets using ffmpeg."""
+    if not os.path.isfile(path):
+        print(f"[VOICE AUDIO] File not found: {path}")
+        return []
+    proc = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-loglevel", "error", "-i", path, "-vn", "-ac", "1", "-ar", "48000",
+        "-af", f"volume={max(0.1, min(5.0, float(volume))):.2f}",
+        "-c:a", "libopus", "-application", "audio", "-frame_duration", "20",
+        "-b:a", bitrate, "-cutoff", "20000", "-f", "ogg", "pipe:1",
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    data, err = await proc.communicate()
+    if proc.returncode or not data:
+        print(f"[VOICE AUDIO] ffmpeg failed: {err.decode(errors='ignore')[:240]}")
+        return []
+    packets, current, pos = [], b"", 0
+    while pos + 27 <= len(data) and data[pos:pos+4] == b"OggS":
+        segments = data[pos+26]
+        lacing = data[pos+27:pos+27+segments]
+        cursor = pos + 27 + segments
+        for length in lacing:
+            current += data[cursor:cursor+length]
+            cursor += length
+            if length < 255:
+                packets.append(current)
+                current = b""
+        pos = cursor
+    return packets[2:] if len(packets) > 2 else []
+
+async def voice_play_file(path, volume=1.0, bitrate="64k"):
+    """Queue Opus frames into the currently connected Team Voice UDP stream."""
+    udp = _voice_client
+    if udp is None or not udp.running:
+        print("[VOICE AUDIO] Bot is not connected to Team Voice.")
+        return False
+    frames = await opus_frames_from_file(path, bitrate=bitrate, volume=volume)
+    if not frames:
+        return False
+    udp.queue.clear()
+    udp.queue.extend(frames)
+    print(f"[VOICE AUDIO] Queued {len(frames)} Opus frames ({len(frames)*0.02:.1f}s)")
+    return True
+
 class VoiceUDP(asyncio.DatagramProtocol):
     def __init__(self, ip, port, session):
         self.ip, self.port, self.session = ip, int(port), int(session)
