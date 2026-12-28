@@ -159,13 +159,36 @@ def _download_sync(item, uid):
             # Hosting IPs are frequently challenged by YouTube. Try the same title on SoundCloud.
             fallback_query = f"scsearch5:{item.get('title', '')}"
             print(f"[MUSIC] YouTube blocked this request; trying SoundCloud: {fallback_query}")
-            with YoutubeDL(common) as ydl:
+            # Search SoundCloud with full entries (flat search results may omit
+            # webpage_url), then try several candidates instead of failing on
+            # the first unavailable/region-blocked track.
+            fallback_opts = dict(common)
+            fallback_opts.pop("postprocessors", None)
+            fallback_opts["extract_flat"] = False
+            fallback_opts["default_search"] = "scsearch10"
+            fallback_opts["ignoreerrors"] = True
+            with YoutubeDL(fallback_opts) as ydl:
                 fallback = ydl.extract_info(fallback_query, download=False)
-                choices = [x for x in (fallback or {}).get("entries", []) if x and x.get("webpage_url")]
+                choices = []
+                for candidate in (fallback or {}).get("entries", []) or []:
+                    if not candidate:
+                        continue
+                    candidate_url = candidate.get("webpage_url") or candidate.get("original_url") or candidate.get("url")
+                    if isinstance(candidate_url, str) and candidate_url.startswith("http"):
+                        choices.append((candidate_url, candidate))
                 if not choices:
-                    raise RuntimeError("YouTube challenged this host and SoundCloud fallback found no playable result") from exc
-                info = ydl.extract_info(choices[0]["webpage_url"], download=True)
-                prepared = ydl.prepare_filename(info)
+                    raise RuntimeError("YouTube challenged this host and SoundCloud returned no usable track URLs") from exc
+                last_error = None
+                for candidate_url, candidate in choices[:5]:
+                    try:
+                        with YoutubeDL(common) as ydl:
+                            info = ydl.extract_info(candidate_url, download=True)
+                            prepared = ydl.prepare_filename(info)
+                        break
+                    except Exception as fallback_exc:
+                        last_error = fallback_exc
+                else:
+                    raise RuntimeError(f"SoundCloud candidates could not be downloaded: {last_error}") from exc
         else:
             raise
 
