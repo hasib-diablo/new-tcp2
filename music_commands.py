@@ -352,7 +352,7 @@ async def handle_music_command(message, uid, chat_id, chat_type, key, iv, sender
             import edge_tts
             import bot_core as voice_core
 
-            voice_name = os.environ.get("DIABLO_TTS_VOICE", "en-US-ChristopherNeural")
+            voice_name = os.environ.get("DIABLO_TTS_VOICE") or ("bn-BD-PradeepNeural" if re.search(r"[\u0980-\u09FF]", text_value) else "en-US-ChristopherNeural")
             tts = edge_tts.Communicate(text_value, voice_name, rate="-10%", pitch="-15Hz")
             await tts.save(str(out_file))
             if not out_file.exists() or out_file.stat().st_size < 256:
