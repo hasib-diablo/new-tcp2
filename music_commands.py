@@ -421,7 +421,13 @@ async def handle_music_command(message, uid, chat_id, chat_type, key, iv, sender
         return True
 
     if low in ("/status", "/ping", "/pingmusic"):
-        await reply(f"[00FF00]Music search/download online | Queue: {len(queue)} | Downloads: {len(_load_downloads(uid))} | Voice playback: unavailable.")
+        try:
+            import bot_core as voice_core
+            voice = getattr(voice_core, "_voice_client", None)
+            voice_status = "connected" if voice is not None and getattr(voice, "running", False) else "not connected"
+        except Exception:
+            voice_status = "not connected"
+        await reply(f"[00FF00]Music online | Queue: {len(queue)} | Downloads: {len(_load_downloads(uid))} | Team Voice: {voice_status}.")
         return True
 
     if low in ("/np", "/nowplaying"):
