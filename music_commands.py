@@ -258,7 +258,7 @@ async def handle_music_command(message, uid, chat_id, chat_type, key, iv, sender
             "[00FFFF]/queue - Show download queue\n"
             "[00FFFF]/remove <number> - Remove queue item\n"
             "[00FFFF]/skip /np /say <text>\n"
-            "[AAAAAA]Downloads are saved per user. Team Voice playback is not implemented in this TCP build."
+            "[AAAAAA]TTS speaks in the connected Team Voice room. Accept a team invite first."
         )
         return True
 
@@ -347,19 +347,65 @@ async def handle_music_command(message, uid, chat_id, chat_type, key, iv, sender
         if len(text_value) > 500:
             await reply("[FF0000]Text too long. Maximum 500 characters.")
             return True
+        out_file = _music_dir() / f"say_{user_key}_{time.time_ns()}.mp3"
         try:
             import edge_tts
-            out_file = _music_dir() / f"say_{user_key}_{int(time.time())}.mp3"
-            tts = edge_tts.Communicate(text_value, "en-US-ChristopherNeural", rate="-10%", pitch="-15Hz")
+            import bot_core as voice_core
+
+            voice_name = os.environ.get("DIABLO_TTS_VOICE", "en-US-ChristopherNeural")
+            tts = edge_tts.Communicate(text_value, voice_name, rate="-10%", pitch="-15Hz")
             await tts.save(str(out_file))
-            await reply(f"[00FF00]TTS generated: {out_file.name}\n[AAAAAA]Voice playback transport is not available in this build.")
+            if not out_file.exists() or out_file.stat().st_size < 256:
+                raise RuntimeError("TTS returned an empty audio file")
+
+            # Wait up to 15 seconds for the Team Voice handshake after invite acceptance.
+            voice = None
+            for _ in range(30):
+                voice = getattr(voice_core, "_voice_client", None)
+                if voice is not None and getattr(voice, "running", False) and getattr(voice, "transport", None):
+                    break
+                voice = None
+                await asyncio.sleep(0.5)
+
+            if voice is None:
+                await reply("[FFFF00]TTS created, but Team Voice is not connected. Accept the team invite and try /say again.")
+                return True
+
+            volume = max(0.1, min(5.0, _VOLUMES.get(user_key, 100) / 100.0))
+            played = await voice_core.voice_play_file(str(out_file), volume=volume)
+            if played:
+                await reply(f"[00FF00]Speaking in Team Voice: [00FFFF]{text_value[:90]}")
+            else:
+                await reply("[FF0000]Could not send TTS audio to Team Voice. Check FFmpeg/libopus and voice connection logs.")
         except Exception as exc:
             print(f"[MUSIC TTS ERROR] {type(exc).__name__}: {exc}")
-            await reply("[FF0000]TTS generation failed. Check edge-tts/network installation.")
+            await reply("[FF0000]Say failed. Check edge-tts, FFmpeg/libopus and Team Voice logs.")
+        finally:
+            try:
+                out_file.unlink(missing_ok=True)
+            except Exception:
+                pass
         return True
 
     if low in ("/pause", "/resume", "/stop"):
-        await reply("[FFFF00]Voice playback is not connected: Team Voice audio transport is missing.")
+        try:
+            import bot_core as voice_core
+            voice = getattr(voice_core, "_voice_client", None)
+            if voice is None or not getattr(voice, "running", False):
+                await reply("[FFFF00]Team Voice is not connected.")
+            elif low == "/pause":
+                voice.paused = True
+                await reply("[00FF00]Voice playback paused.")
+            elif low == "/resume":
+                voice.paused = False
+                await reply("[00FF00]Voice playback resumed.")
+            else:
+                voice.queue.clear()
+                voice.paused = False
+                await reply("[00FF00]Voice playback stopped.")
+        except Exception as exc:
+            print(f"[MUSIC VOICE CONTROL ERROR] {exc}")
+            await reply("[FF0000]Voice control failed. Check voice connection logs.")
         return True
 
     if low.startswith("/volup") or low.startswith("/voldown"):
@@ -371,7 +417,7 @@ async def handle_music_command(message, uid, chat_id, chat_type, key, iv, sender
         current = _VOLUMES.get(user_key, 100)
         current = min(500, max(10, current + (amount if low.startswith("/volup") else -amount)))
         _VOLUMES[user_key] = current
-        await reply(f"[00FF00]Volume setting: {current}% (voice transport is not connected).")
+        await reply(f"[00FF00]TTS volume set to {current}%.")
         return True
 
     if low in ("/status", "/ping", "/pingmusic"):
