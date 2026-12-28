@@ -246,6 +246,13 @@ class VoiceUDP(asyncio.DatagramProtocol):
         self.running = True
         self.task = asyncio.create_task(self._send_loop())
 
+    async def start_stream(self):
+        """Start UDP audio streaming; safe to call more than once."""
+        if self.running and self.task and not self.task.done():
+            return
+        self.running = True
+        self.task = asyncio.create_task(self._send_loop())
+
     async def _send_loop(self):
         tick = time.monotonic()
         try:
