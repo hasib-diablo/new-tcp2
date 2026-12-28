@@ -386,8 +386,9 @@ async def _voice_connect_room(chat_id, uid, reg):
         ))
         writer.write(_voice_bin_packet(session, uid, chat_id, ip, int(port), region_code)); await writer.drain()
         print("[VOICE] Sent final BIN registration; starting continuous UDP stream")
+        # VoiceUDP.connect() already starts its continuous _send_loop.
+        # Do not call a nonexistent start_stream() method here.
         await asyncio.sleep(0.15)
-        udp.start_stream()
         print(f"[VOICE] Connected to team voice room {chat_id} ({ip}:{port}, UDP {udp_port})")
 
         while not writer.is_closing():
