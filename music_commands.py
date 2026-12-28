@@ -281,8 +281,8 @@ async def handle_music_command(message, uid, chat_id, chat_type, key, iv, sender
     # Accept both /play 1 and compact /play1 syntax for saved downloads.
     compact_play = re.fullmatch(r"/play([1-9][0-9]*)", low)
     if compact_play or low.startswith("/play "):
+        # /play1 has no whitespace argument; /play 1 does.
         arg = compact_play.group(1) if compact_play else raw.split(maxsplit=1)[1].strip()
-        arg = raw.split(maxsplit=1)[1].strip()
         if arg.isdigit():
             index = int(arg)
             saved = _load_downloads(uid)
